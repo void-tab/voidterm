@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=voidterm
+GenericName=Terminal Emulator
+Comment=Terminal emulator with Markdown notes, captures, automation, and plugins
+Exec=voidterm %f
+TryExec=voidterm
+Icon=voidterm
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=terminal;shell;console;notes;markdown;automation;ssh;plugins;
+StartupNotify=true

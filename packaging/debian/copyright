@@ -1,0 +1,10 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: voidterm
+Comment: Bundled third-party components and their licenses are listed in
+ /usr/share/doc/voidterm/THIRD_PARTY_NOTICES.md.
+
+Files: *
+Copyright: 2026 voidterm Maintainers
+License: GPL-3.0-or-later
+ On Debian systems, the complete text of the GNU General Public License version 3
+ can be found in /usr/share/common-licenses/GPL-3.

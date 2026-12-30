@@ -1,0 +1,5 @@
+# GPUI Kit 0.13 requires Rust 1.100+.
+# Pinned so every local build uses the same compiler; rustup installs it on first use.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

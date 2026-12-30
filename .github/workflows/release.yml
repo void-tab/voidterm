@@ -1,0 +1,267 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify tag matches Cargo.toml
+        run: |
+          version="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          if [ -z "$version" ]; then
+            echo "::error::Cargo.toml has no [workspace.package] version"
+            exit 1
+          fi
+          case "$GITHUB_REF_NAME" in
+            "v$version"|"v$version-"*) ;;
+            *)
+              echo "::error::tag $GITHUB_REF_NAME does not match workspace version v$version"
+              exit 1
+              ;;
+          esac
+          echo "Tag $GITHUB_REF_NAME matches workspace version $version."
+
+  rpm:
+    needs: verify
+    runs-on: ubuntu-24.04
+    container:
+      image: "fedora:44"
+    env:
+      CARGO_HOME: ${{ github.workspace }}/.cache/cargo
+      RUSTUP_HOME: ${{ github.workspace }}/.cache/rustup
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Install system packages
+        run: |
+          dnf install -y --setopt=install_weak_deps=False \
+            ca-certificates curl gcc gcc-c++ git make pkgconf-pkg-config rpm-build \
+            tar gzip xz zstd hicolor-icon-theme \
+            fontconfig-devel freetype-devel libxcb-devel \
+            libxkbcommon-devel libxkbcommon-x11-devel
+      - uses: actions/checkout@v7
+      - name: Prepare caches
+        run: |
+          mkdir -p "$CARGO_HOME/registry" "$CARGO_HOME/git" "$RUSTUP_HOME/toolchains" \
+            .cache/ghostty .cache/toolchains
+      - name: Cache Cargo and pinned Zig tools
+        uses: actions/cache@v6
+        with:
+          path: |
+            .cache/cargo/registry
+            .cache/cargo/git
+            .cache/rustup/toolchains
+            .cache/ghostty
+            .cache/toolchains
+          key: release-fedora-44-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'vendor/ghostty.lock') }}
+          restore-keys: |
+            release-fedora-44-
+      - name: Install Rust
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+          "$CARGO_HOME/bin/rustup" show
+          "$CARGO_HOME/bin/cargo" --version
+          "$CARGO_HOME/bin/rustup" component add rustfmt clippy
+      - name: Fetch libghostty-vt and Zig
+        run: cargo xtask fetch-ghostty
+      - name: Build RPM
+        run: |
+          cargo build --release --locked --package voidterm
+          cargo xtask package-rpm --binary target/release/voidterm
+      - name: Upload RPM
+        uses: actions/upload-artifact@v7
+        with:
+          name: voidterm-rpm
+          path: target/package/*.rpm
+          if-no-files-found: error
+
+  ubuntu:
+    needs: verify
+    runs-on: ubuntu-24.04
+    container:
+      image: ubuntu:22.04
+    env:
+      CARGO_HOME: ${{ github.workspace }}/.cache/cargo
+      RUSTUP_HOME: ${{ github.workspace }}/.cache/rustup
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Install system packages
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl desktop-file-utils dpkg-dev file git \
+            hicolor-icon-theme libfontconfig1-dev libfreetype6-dev libxcb1-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers patchelf \
+            pkg-config python3 tar gzip xz-utils zstd
+      - uses: actions/checkout@v7
+      - name: Prepare caches
+        run: |
+          mkdir -p "$CARGO_HOME/registry" "$CARGO_HOME/git" "$RUSTUP_HOME/toolchains" \
+            .cache/ghostty .cache/toolchains
+      - name: Cache Cargo and pinned Zig tools
+        uses: actions/cache@v6
+        with:
+          path: |
+            .cache/cargo/registry
+            .cache/cargo/git
+            .cache/rustup/toolchains
+            .cache/ghostty
+            .cache/toolchains
+          key: release-ubuntu-22.04-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'vendor/ghostty.lock') }}
+          restore-keys: |
+            release-ubuntu-22.04-
+      - name: Install Rust
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+          "$CARGO_HOME/bin/rustup" show
+          "$CARGO_HOME/bin/cargo" --version
+          "$CARGO_HOME/bin/rustup" component add rustfmt clippy
+      - name: Fetch libghostty-vt and Zig
+        run: cargo xtask fetch-ghostty
+      - name: Test
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+        run: cargo test --workspace --no-fail-fast
+      - name: Fetch appimagetool
+        run: |
+          cd /tmp
+          curl -fsSL -o appimagetool-x86_64.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool-x86_64.AppImage" | sha256sum -c -
+          chmod +x appimagetool-x86_64.AppImage
+          ./appimagetool-x86_64.AppImage --appimage-extract >/dev/null
+          echo "APPIMAGETOOL=/tmp/squashfs-root/AppRun" >> "$GITHUB_ENV"
+      - name: Build packages
+        run: |
+          cargo build --release --locked --package voidterm
+          cargo xtask package-deb --binary target/release/voidterm
+          cargo xtask package-appimage --binary target/release/voidterm
+      - name: Upload DEB
+        uses: actions/upload-artifact@v7
+        with:
+          name: voidterm-deb
+          path: target/package/*.deb
+          if-no-files-found: error
+      - name: Upload AppImage
+        uses: actions/upload-artifact@v7
+        with:
+          name: voidterm-appimage
+          path: target/package/*.AppImage
+          if-no-files-found: error
+
+  sign:
+    needs: [verify, rpm, ubuntu]
+    if: success() && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: voidterm-rpm
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: voidterm-deb
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: voidterm-appimage
+          path: dist
+      - name: Install signing tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends debsigs gnupg rpm
+      - name: Import signing key
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          GNUPGHOME="$(mktemp -d)"
+          chmod 700 "$GNUPGHOME"
+          printf 'allow-preset-passphrase\ndefault-cache-ttl 3600\nmax-cache-ttl 3600\n' > "$GNUPGHOME/gpg-agent.conf"
+          echo "GNUPGHOME=$GNUPGHOME" >> "$GITHUB_ENV"
+          export GNUPGHOME
+          gpgconf --launch gpg-agent
+          printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          FPR="$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')"
+          if [ -z "$FPR" ]; then
+            echo "::error::GPG_PRIVATE_KEY does not contain a secret key"
+            exit 1
+          fi
+          echo "SIGNING_KEY_FPR=$FPR" >> "$GITHUB_ENV"
+          PRESET="$(gpgconf --list-dirs libexecdir)/gpg-preset-passphrase"
+          gpg --batch --with-colons --with-keygrip --list-secret-keys |
+            awk -F: '$1 == "grp" { print $10 }' |
+            while read -r keygrip; do
+              printf '%s' "$GPG_PASSPHRASE" | "$PRESET" --preset "$keygrip"
+            done
+      - name: Sign packages and checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          rpmsign --addsign \
+            --define "__gpg $(command -v gpg)" \
+            --define "_gpg_name $SIGNING_KEY_FPR" \
+            ./*.rpm
+          debsigs --sign=origin --default-key "$SIGNING_KEY_FPR" ./*.deb
+          sha256sum ./*.rpm ./*.deb ./*.AppImage > SHA256SUMS
+          gpg --batch --yes --armor --local-user "$SIGNING_KEY_FPR" \
+            --detach-sign --output SHA256SUMS.asc SHA256SUMS
+          gpg --batch --armor --export "$SIGNING_KEY_FPR" > voidtab.asc
+          cat SHA256SUMS
+      - name: Upload signed release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: voidterm-release
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: [verify, sign]
+    if: success() && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: voidterm-release
+          path: dist
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            prerelease=()
+            case "$GITHUB_REF_NAME" in
+              *-*) prerelease=(--prerelease) ;;
+            esac
+            gh release create "$GITHUB_REF_NAME" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "voidterm $GITHUB_REF_NAME" \
+              --generate-notes \
+              --verify-tag \
+              "${prerelease[@]}"
+          fi

@@ -1,0 +1,56 @@
+[package]
+name = "gpui-kit-markdown-editor"
+version = "0.6.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Block-based WYSIWYG Markdown editor for GPUI, forked from gpui-kit-markdown-editor 0.6.0"
+license = "Apache-2.0"
+
+# Keep the original crate's library name: the application imports it as
+# `markdown_editor`, exactly as it did from crates.io.
+[lib]
+name = "markdown_editor"
+path = "src/lib.rs"
+doctest = false
+
+[features]
+default = ["gpui-pre", "syntect"]
+gpui-pre = ["gpui-kit/gpui-pre"]
+# Syntax highlighting for fenced code blocks. `syntect` is the light option;
+# `tree-sitter` takes precedence when both are on.
+syntect = ["gpui-kit/syntect"]
+tree-sitter = ["gpui-kit/tree-sitter", "gpui-kit/tree-sitter-languages"]
+gpui-fast = ["gpui-kit/gpui-fast"]
+
+[dependencies]
+gpui-kit = { version = "0.13", default-features = false, features = [
+    "component",
+    "assets",
+    "x11",
+    "web-threads",
+] }
+markdown = "1.0.0"
+unicode-segmentation = "1.12.0"
+# Aligns an edited code block with the ANSI snippet it came from, so the
+# snippet's colours survive an edit.
+similar = "2.7"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+anyhow = "1"
+gpui-kit = { version = "0.13", default-features = false, features = [
+    "test-support",
+] }
+# The syntect backend's bundled syntax set, so the language table is tested
+# against the same grammars the highlighter resolves at runtime.
+syntect = { version = "5.3.0", default-features = false, features = [
+    "parsing",
+    "default-syntaxes",
+    "regex-fancy",
+] }
+two-face = { version = "0.4.5", default-features = false, features = [
+    "syntect-fancy",
+] }

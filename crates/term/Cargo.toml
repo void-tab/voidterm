@@ -1,0 +1,20 @@
+[package]
+name = "term"
+description = "Sessions, PTY, transports, line discipline, semantic tap, recording taps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+crossbeam-channel.workspace = true
+fsutil.workspace = true
+libc.workspace = true
+rustix = { workspace = true, features = ["event"] }
+thiserror.workspace = true
+tracing.workspace = true
+vt.workspace = true
+
+[lints]
+workspace = true

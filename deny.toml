@@ -1,0 +1,52 @@
+# cargo-deny: supply-chain policy for the Rust workspace.
+# Run with `cargo deny check`.
+
+[graph]
+# The platforms voidterm builds for; crates that only exist for other targets
+# (UEFI, Windows) are not judged.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+]
+all-features = false
+no-default-features = false
+
+[advisories]
+ignore = []
+
+[licenses]
+# Third-party license policy. self_cell is "Apache-2.0 OR GPL-2.0-only" and is
+# accepted on the permissive side. MPL-2.0 (option-ext) is file-level copyleft
+# and is allowed. The project itself is GPL-3.0-or-later; workspace crates are
+# excluded from this check as private packages.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.8
+
+[licenses.private]
+# Workspace crates are not published; this policy checks third-party crates only.
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

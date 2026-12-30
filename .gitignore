@@ -1,0 +1,13 @@
+.temp/
+
+# rust
+target/
+/.cache/
+
+# local helpers, not part of the repository
+/scripts/build-and-install-plugin.sh
+
+# generated review reports and session artifacts
+/reports/
+/report-assets/
+/.voidrev/

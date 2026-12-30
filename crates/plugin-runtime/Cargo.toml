@@ -1,0 +1,23 @@
+[package]
+name = "plugin-runtime"
+description = "Non-UI runtime services adapter for the plugin host: listeners, HTTP file serving, and event bridging"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+auto = { path = "../auto", version = "0.10.0" }
+crossbeam-channel.workspace = true
+net = { path = "../net", version = "0.10.0" }
+plugin.workspace = true
+plugin-host = { path = "../plugin-host", version = "0.10.0" }
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
