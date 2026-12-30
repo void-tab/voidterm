@@ -20,6 +20,6 @@ pub mod wake;
 
 pub use capture::{Capture, CommandRange, Marker, MarkerKind};
 pub use pty::{Pty, PtyError, PtyEvent};
-pub use session::{LocalSession, PreparedSession, Session, SessionError};
+pub use session::{LocalSession, PreparedSession, Session, SessionError, is_unsafe_env_key};
 pub use stream::{StreamError, StreamSession};
 pub use wake::{Wait, Wake};

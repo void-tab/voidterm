@@ -265,10 +265,12 @@ impl HostServices for RuntimeServices {
                 Ok(json!({}))
             }
             method::LISTENER_LIST => {
+                let owners = self.listener_owners();
                 let listeners: Vec<Value> = self
                     .listener
                     .list()
                     .into_iter()
+                    .filter(|listener| owners.get(&listener.id) == Some(plugin))
                     .map(|listener| {
                         json!({
                             "id": listener.id,
@@ -333,6 +335,9 @@ impl HostServices for RuntimeServices {
         match method {
             method::TOOL_LIST => {
                 let tools = self.declared_tools(plugin)?;
+                for tool in &tools {
+                    net::tools::validate_name(&tool.name).map_err(net_error)?;
+                }
                 let entries: Vec<Value> = tools
                     .iter()
                     .map(|tool| {
@@ -366,6 +371,7 @@ impl HostServices for RuntimeServices {
                 let params = params_object(params)?;
                 let id = required_str(params, "id")?;
                 let tool = self.declared_tool(plugin, id)?;
+                net::tools::validate_name(&tool.name).map_err(net_error)?;
                 Ok(json!({ "path": self.tool_manager.path(&tool) }))
             }
             method::TOOL_REMOVE => {

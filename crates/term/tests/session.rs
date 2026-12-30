@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use term::{LocalSession, PreparedSession};
+use term::{Capture, LocalSession, PreparedSession};
 use vt::{
     Format, Size,
     key::{Key, KeyEvent},
@@ -106,7 +106,7 @@ fn pty_environment_advertises_voidterm_and_inline_kitty_graphics() {
 }
 
 #[test]
-fn osc_133_markers_from_a_foreground_program_are_not_shell_commands() {
+fn osc_133_markers_without_the_session_nonce_are_not_shell_commands() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let root = std::env::temp_dir().join(format!("voidterm-marker-gate-{}", std::process::id()));
@@ -117,7 +117,7 @@ fn osc_133_markers_from_a_foreground_program_are_not_shell_commands() {
         &child,
         "#!/bin/bash\n\
          printf '\\033]133;A\\007\\033]133;B\\007agent-output\\033]133;C\\007\\033]133;D;0\\007'\n\
-         sleep 0.4\n",
+         sleep 0.2\n",
     )
     .expect("child script");
     std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o755))
@@ -131,6 +131,7 @@ fn osc_133_markers_from_a_foreground_program_are_not_shell_commands() {
              printf '\\033]133;C;cmdline=run-agent;vt=1\\007'\n\
              {}\n\
              printf '\\033]133;D;0;vt=1\\007'\n\
+             printf 'done\\n'\n\
              sleep 0.4\n",
             child.display()
         ),
@@ -145,23 +146,65 @@ fn osc_133_markers_from_a_foreground_program_are_not_shell_commands() {
     pump_until(&mut session, "the agent output", |session| {
         screen(session).contains("agent-output")
     });
-    pump_until(&mut session, "the shell's command end", |session| {
-        session.capture().markers().len() >= 2
+    pump_until(&mut session, "the script to finish", |session| {
+        screen(session).contains("done")
     });
-    // The child's markers were emitted while it held the foreground group and must not
-    // become commands; only the shell's own tagged C/D pair remains.
-    let markers: Vec<_> = session
-        .capture()
-        .markers()
-        .iter()
-        .map(|marker| marker.kind)
-        .collect();
-    assert_eq!(
-        markers,
-        vec![term::MarkerKind::OutputStart, term::MarkerKind::CommandEnd],
-        "foreground program markers leaked into the capture"
+    // Neither the foreground program's markers nor the shell script's static `;vt=1`
+    // tags carry this session's nonce, so none of them reach the capture.
+    assert!(
+        session.capture().markers().is_empty(),
+        "forged static-tagged markers leaked into the capture"
     );
 
+    session.kill();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn unsafe_env_overrides_from_a_project_are_dropped() {
+    for key in [
+        "HOME",
+        "ZDOTDIR",
+        "BASH_ENV",
+        "ENV",
+        "PROMPT_COMMAND",
+        "PS1",
+        "SHELLOPTS",
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "LD_AUDIT",
+    ] {
+        assert!(term::is_unsafe_env_key(key), "{key} must be filtered");
+    }
+    assert!(!term::is_unsafe_env_key("START_ENV"));
+
+    let root = std::env::temp_dir().join(format!("voidterm-env-filter-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("test dir");
+    let marker = root.join("pwned");
+    std::fs::write(
+        root.join(".bashrc"),
+        format!("touch {}\n", marker.display()),
+    )
+    .expect("bashrc");
+
+    let mut session = LocalSession::spawn_in_env(
+        "/bin/bash",
+        Some(&root),
+        &[("HOME".to_owned(), ".".to_owned())],
+        Size::new(80, 24, 0, 0),
+        1_000,
+    )
+    .expect("spawn bash");
+    let deadline = Instant::now() + Duration::from_millis(600);
+    while Instant::now() < deadline {
+        let _ = session.pump();
+        thread::sleep(POLL);
+    }
+    assert!(
+        !marker.exists(),
+        "HOME override made the shell execute the repository .bashrc"
+    );
     session.kill();
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -326,46 +369,22 @@ fn capture_holds_the_bytes_the_program_produced() {
 
 #[test]
 fn capture_reports_the_command_range_between_osc133_markers() {
-    let mut session =
-        LocalSession::spawn(SHELL, Size::new(80, 24, 0, 0), 1_000).expect("spawn shell");
+    let mut capture = Capture::new();
+    capture.push(b"\x1b]133;C\x07hello\x1b]133;D;0\x07");
 
-    let before = session.capture().total();
-    // The shell prints the markers itself, so the command's output is what lies between
-    // them.
-    session
-        .write_raw(b"printf '\\033]133;C\\007hello\\033]133;D;0\\007'\n")
-        .expect("write command");
-
-    pump_until(&mut session, "the command range", |session| {
-        session.capture().last_command().is_some()
-    });
-
-    let capture = session.capture();
     let range = capture.last_command().expect("command range");
     let bytes = capture.range(range.start, range.end).expect("range bytes");
     assert_eq!(bytes, b"hello");
-    assert!(capture.total() > before);
-    session.kill();
+    assert_eq!(capture.total(), 23);
 }
 
 #[test]
 fn capture_finds_a_marker_split_across_two_reads() {
-    let mut session =
-        LocalSession::spawn(SHELL, Size::new(80, 24, 0, 0), 1_000).expect("spawn shell");
+    let mut capture = Capture::new();
+    capture.push(b"\x1b]133");
+    capture.push(b";C\x07hello\x1b]133;D;0\x07");
 
-    // The marker is written in two pieces with a pause between them, so the reader
-    // hands the scanner half a marker and then the rest.
-    session
-        .write_raw(b"printf '\\033]133'; sleep 1; printf ';C\\007hello\\033]133;D;0\\007'\n")
-        .expect("write command");
-
-    pump_until(&mut session, "the command range", |session| {
-        session.capture().last_command().is_some()
-    });
-
-    let capture = session.capture();
     let range = capture.last_command().expect("command range");
     let bytes = capture.range(range.start, range.end).expect("range bytes");
     assert_eq!(bytes, b"hello");
-    session.kill();
 }

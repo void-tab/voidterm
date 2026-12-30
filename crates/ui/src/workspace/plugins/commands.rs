@@ -115,23 +115,31 @@ impl Workspace {
                 cx.notify();
             }
             UiCommand::RemovePlugin { plugin } => {
-                let prefix = format!("{plugin}.");
                 let commands: Vec<CommandId> = self
                     .plugins
-                    .commands
+                    .command_owners
                     .iter()
-                    .filter(|command| command.id.as_str().starts_with(&prefix))
-                    .map(|command| command.id.clone())
+                    .filter(|(_, owner)| *owner == &plugin)
+                    .map(|(command, _)| command.clone())
                     .collect();
                 let registry = Rc::make_mut(&mut self.plugins.commands);
                 for command in commands {
                     registry.remove(&command);
                     self.plugins.key_chords.remove(&command);
+                    self.plugins.command_owners.remove(&command);
                 }
                 self.refresh_plugin_key_chords();
-                self.content
-                    .plugin_views
-                    .retain(|key, _| !key.starts_with(&prefix));
+                let views: Vec<String> = self
+                    .content
+                    .plugin_view_owners
+                    .iter()
+                    .filter(|(_, owner)| *owner == &plugin)
+                    .map(|(key, _)| key.clone())
+                    .collect();
+                for key in views {
+                    self.content.plugin_views.remove(&key);
+                    self.content.plugin_view_owners.remove(&key);
+                }
                 self.plugins.state.remove_plugin(&plugin);
                 self.plugins
                     .settings_views
@@ -190,10 +198,13 @@ impl Workspace {
                 let _ = reply.send(Ok(pane));
             }
             UiCommand::ClosePane { plugin, pane } => {
-                self.plugins.state.close_pane(&plugin, &pane);
-                self.content
-                    .plugin_views
-                    .remove(&format!("{plugin}.{pane}"));
+                if self.plugins.state.close_pane(&plugin, &pane).is_some() {
+                    let key = format!("{plugin}.{pane}");
+                    if self.content.plugin_view_owners.get(&key) == Some(&plugin) {
+                        self.content.plugin_views.remove(&key);
+                        self.content.plugin_view_owners.remove(&key);
+                    }
+                }
                 self.close_plugin_tab(&plugin, &pane, window, cx);
                 cx.notify();
             }
@@ -370,6 +381,17 @@ impl Workspace {
         command: &plugin::CommandContribution,
         cx: &mut Context<Self>,
     ) {
+        if let Some(owner) = self.plugins.command_owners.get(&command.id)
+            && owner != &plugin
+        {
+            tracing::warn!(
+                plugin = %plugin,
+                owner = %owner,
+                command = %command.id,
+                "plugin: refused to replace another plugin's command"
+            );
+            return;
+        }
         let handler_plugin = plugin.clone();
         let handler_command = command.id.clone();
         let previous = Rc::make_mut(&mut self.plugins.commands).replace(crate::commands::Command {
@@ -406,11 +428,24 @@ impl Workspace {
         };
         let mut chords = Vec::new();
         for raw in &command.default_keys {
+            if let Err(reason) = plugin::contribution::validate_default_key(raw) {
+                tracing::warn!(plugin = %plugin, command = %command.id, key = %raw,
+                    reason, "plugin: ignored an unsafe default key");
+                continue;
+            }
             let Some(chord) = crate::shortcuts::normalize_chord(raw) else {
                 tracing::warn!(plugin = %plugin, command = %command.id, key = %raw,
                     "plugin: ignored an invalid default key");
                 continue;
             };
+            if !chord
+                .split('-')
+                .any(|part| matches!(part, "ctrl" | "alt" | "cmd"))
+            {
+                tracing::warn!(plugin = %plugin, command = %command.id, key = %chord,
+                    "plugin: default key needs Ctrl, Alt, or the platform modifier");
+                continue;
+            }
             if crate::shortcuts::is_core_chord(&chord) {
                 tracing::warn!(plugin = %plugin, command = %command.id, key = %chord,
                     "plugin: default key conflicts with a window shortcut");
@@ -420,6 +455,9 @@ impl Workspace {
             chords.push(chord);
         }
         self.plugins.key_chords.insert(command.id.clone(), chords);
+        self.plugins
+            .command_owners
+            .insert(command.id.clone(), plugin);
         self.refresh_plugin_key_chords();
     }
 
@@ -530,6 +568,16 @@ impl Workspace {
         };
         let terminal = self.focused_terminal(window, cx);
         let mut context = self.plugin_command_context(terminal.as_ref(), cx);
+        // A terminal selection is terminal content: only a plugin granted terminal.read may
+        // receive it in a command context.
+        let may_read_terminal = self
+            .plugins
+            .host
+            .as_ref()
+            .is_some_and(|host| host.allows(&plugin, plugin::Capability::TerminalRead));
+        if !may_read_terminal && let Some(terminal) = context.terminal.as_mut() {
+            terminal.selection = None;
+        }
         context.args = args.clone();
         let params = match serde_json::to_value(&context) {
             Ok(serde_json::Value::Object(params)) => params,

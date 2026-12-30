@@ -243,6 +243,9 @@ impl Workspace {
         let shell = self.shell.clone();
         let mut env = self.base_env.clone();
         for (key, value) in extra_env {
+            if term::is_unsafe_env_key(key) {
+                continue;
+            }
             env.retain(|(existing, _)| existing != key);
             env.push((key.clone(), value.clone()));
         }

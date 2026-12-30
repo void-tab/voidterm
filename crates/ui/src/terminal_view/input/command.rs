@@ -77,10 +77,18 @@ impl TerminalView {
     }
 
     /// Write `command` to the child, press Enter, and let the pane catch up.
+    ///
+    /// Control characters in the composed line are neutralized first: the interactive shell's
+    /// line editor consumes them before parsing, so a control byte from a path or argument
+    /// could otherwise replace the command line with attacker-chosen input.
     pub fn run_command(&mut self, command: &str, cx: &mut Context<Self>) {
         if command.is_empty() {
             return;
         }
+        let command: String = command
+            .chars()
+            .map(|ch| if ch.is_control() { ' ' } else { ch })
+            .collect();
         let mut bytes = command.as_bytes().to_vec();
         bytes.push(b'\r');
         self.surface.scroll.snap_to_bottom();

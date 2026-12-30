@@ -274,6 +274,8 @@ pub enum ManifestError {
     InvalidToolId(String),
     #[error("tool `{0}` name is empty")]
     EmptyToolName(String),
+    #[error("tool `{id}` has an unsafe name `{name}`")]
+    UnsafeToolName { id: String, name: String },
     #[error("duplicate tool id `{0}`")]
     DuplicateTool(String),
     #[error("tool `{id}` url must be https: `{url}`")]
@@ -508,6 +510,12 @@ impl PluginManifest {
             if tool.name.trim().is_empty() {
                 return Err(ManifestError::EmptyToolName(tool.id.clone()));
             }
+            if !valid_tool_name(&tool.name) {
+                return Err(ManifestError::UnsafeToolName {
+                    id: tool.id.clone(),
+                    name: tool.name.clone(),
+                });
+            }
             if !seen.insert(tool.id.as_str()) {
                 return Err(ManifestError::DuplicateTool(tool.id.clone()));
             }
@@ -551,6 +559,21 @@ impl PluginManifest {
         }
         Ok(())
     }
+}
+
+/// A tool name must be one plain path component below the verified cache entry.
+fn valid_tool_name(name: &str) -> bool {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+    {
+        return false;
+    }
+    let mut components = Path::new(name).components();
+    matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
 }
 
 /// Collect the files of a package, relative to its root.
@@ -739,6 +762,20 @@ install = { chmod = "0755", decompress = "gzip" }
             PluginManifest::load(dir.path()),
             Err(ManifestError::EntrySymlink(_))
         ));
+    }
+
+    #[test]
+    fn rejects_unsafe_tool_names() {
+        for name in ["/etc/passwd", "../escape", "sub/tool", "..", "."] {
+            let text = manifest_text().replace("name = \"chisel\"", &format!("name = \"{name}\""));
+            assert!(
+                matches!(
+                    PluginManifest::parse(&text),
+                    Err(ManifestError::UnsafeToolName { .. })
+                ),
+                "unsafe tool name accepted: {name:?}"
+            );
+        }
     }
 
     #[test]

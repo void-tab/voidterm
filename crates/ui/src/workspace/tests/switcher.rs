@@ -477,6 +477,10 @@ fn project_rows_offer_archive_unarchive_and_delete_in_the_switcher() {
     fs::create_dir_all(dir.join("voidterm")).expect("data folder");
     fs::write(dir.join("voidterm/voidterm.toml"), "[project]\n").expect("project config");
     fs::write(dir.join("voidterm/note.md"), "# Note\n\nText\n").expect("project note");
+    crate::settings::Settings::load()
+        .store()
+        .opt_in_inside(&dir)
+        .expect("opt in to in-tree data");
     let recent = temp_project("voidterm-window", "project-menu-recent", PROJECT_FILES);
     let store_root = temp_dir("voidterm-window", "project-menu-store");
     let mut cx = headless_context();
@@ -486,6 +490,11 @@ fn project_rows_offer_archive_unarchive_and_delete_in_the_switcher() {
 
     workspace.update(&mut cx, |workspace, cx| {
         workspace.settings.projects_dir = store_root.clone();
+        workspace
+            .settings
+            .store()
+            .opt_in_inside(&dir)
+            .expect("opt in under the store root");
         workspace.settings.recent_projects = vec![
             dir.canonicalize().expect("canonical open root"),
             recent.canonicalize().expect("canonical recent root"),

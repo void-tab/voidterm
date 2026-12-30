@@ -43,6 +43,18 @@ struct Registry {
     /// Projects list, and listed under Archived in the workspace switcher.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     archived: Vec<PathBuf>,
+    /// Working directories whose owner explicitly opted to keep the project's data in
+    /// `<work_dir>/voidterm`. Stored in the user's projects folder, never in the repository,
+    /// so a cloned repository cannot make its own `voidterm/` directory trusted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    inside: Vec<PathBuf>,
+}
+
+/// Whether `path` is a real directory (not a symlink to one).
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|meta| meta.file_type().is_dir())
+        .unwrap_or(false)
 }
 
 /// Whether two paths name the same directory, following symlinks when both exist.
@@ -99,11 +111,16 @@ impl ProjectStore {
     /// A working directory inside the global folder keeps its data with it. Every other
     /// working directory gets a folder in the global projects folder, named after it.
     pub fn data_dir(&self, work_dir: &Path) -> PathBuf {
+        let registry = self.registry();
         let inside = work_dir.join(DATA_FOLDER);
-        if inside.is_dir() {
+        if registry
+            .inside
+            .iter()
+            .any(|path| same_project(path, work_dir))
+            && is_real_dir(&inside)
+        {
             return inside;
         }
-        let registry = self.registry();
         for (key, dir) in &registry.projects {
             if dir == work_dir {
                 return self.root.join(key);
@@ -115,14 +132,16 @@ impl ProjectStore {
     /// Whether `work_dir` has a project: data in the global folder, or data the user kept
     /// inside the working directory.
     pub fn has_project(&self, work_dir: &Path) -> bool {
-        if work_dir.join(DATA_FOLDER).is_dir() {
+        let registry = self.registry();
+        if registry
+            .inside
+            .iter()
+            .any(|path| same_project(path, work_dir))
+            && is_real_dir(&work_dir.join(DATA_FOLDER))
+        {
             return true;
         }
-        if self.registry().projects.values().any(|dir| dir == work_dir) {
-            return true;
-        }
-        // A working directory inside the projects folder keeps its data with it.
-        work_dir.starts_with(&self.root) && work_dir.join(".voidterm").is_dir()
+        registry.projects.values().any(|dir| dir == work_dir)
     }
 
     /// Remember the project for `work_dir`, and return its data folder.
@@ -130,11 +149,16 @@ impl ProjectStore {
     /// The mapping is written the first time the project is opened; an existing one is
     /// left as it is.
     pub fn claim(&self, work_dir: &Path) -> PathBuf {
+        let mut registry = self.registry();
         let inside = work_dir.join(DATA_FOLDER);
-        if inside.is_dir() {
+        if registry
+            .inside
+            .iter()
+            .any(|path| same_project(path, work_dir))
+            && is_real_dir(&inside)
+        {
             return inside;
         }
-        let mut registry = self.registry();
         let key = match registry
             .projects
             .iter()
@@ -154,6 +178,34 @@ impl ProjectStore {
             }
         };
         self.root.join(key)
+    }
+
+    /// Explicitly opt `work_dir` into keeping its project data in `<work_dir>/voidterm`.
+    ///
+    /// The opt-in is recorded in the user's projects folder (outside the repository). The
+    /// directory must be a real directory, never a symlink.
+    pub fn opt_in_inside(&self, work_dir: &Path) -> io::Result<PathBuf> {
+        let inside = work_dir.join(DATA_FOLDER);
+        match fs::symlink_metadata(&inside) {
+            Ok(meta) if meta.file_type().is_dir() => {}
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "the project data path is not a real directory",
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir(&inside)?;
+            }
+            Err(error) => return Err(error),
+        }
+        let mut registry = self.registry();
+        let root = normalize_project(work_dir);
+        if !registry.inside.iter().any(|path| same_project(path, &root)) {
+            registry.inside.push(root);
+            self.write_registry(&registry)?;
+        }
+        Ok(inside)
     }
 
     /// The projects in the global folder, with the working directory each one belongs to.
@@ -223,8 +275,14 @@ impl ProjectStore {
             .iter()
             .find(|(_, dir)| same_project(dir, work_dir))
             .map(|(key, _)| key.clone());
-        let data_dir = if work_dir.join(DATA_FOLDER).is_dir() {
-            Some(work_dir.join(DATA_FOLDER))
+        let inside = work_dir.join(DATA_FOLDER);
+        let opted_inside = registry
+            .inside
+            .iter()
+            .any(|path| same_project(path, work_dir))
+            && is_real_dir(&inside);
+        let data_dir = if opted_inside {
+            Some(inside)
         } else {
             key.as_ref().map(|key| self.root.join(key))
         };
@@ -237,6 +295,11 @@ impl ProjectStore {
             .archived
             .retain(|path| !same_project(path, work_dir));
         if registry.archived.len() != archived_before {
+            changed = true;
+        }
+        let inside_before = registry.inside.len();
+        registry.inside.retain(|path| !same_project(path, work_dir));
+        if registry.inside.len() != inside_before {
             changed = true;
         }
         if let Some(data_dir) = data_dir {
@@ -375,16 +438,45 @@ mod tests {
     }
 
     #[test]
-    fn data_inside_the_working_directory_wins() {
+    fn data_inside_the_working_directory_requires_an_external_opt_in() {
         let root = temp_store("inside");
         let store = ProjectStore::new(&root);
         let work = std::env::temp_dir().join("voidterm-store-inside-work");
         let _ = fs::remove_dir_all(&work);
         fs::create_dir_all(work.join(DATA_FOLDER)).expect("data folder");
 
+        // A repository-supplied voidterm/ directory is not project data on its own.
+        assert_ne!(store.data_dir(&work), work.join(DATA_FOLDER));
+        assert!(!store.has_project(&work));
+
+        // The user's opt-in lives in the projects folder, outside the repository.
+        assert_eq!(
+            store.opt_in_inside(&work).expect("opt in"),
+            work.join(DATA_FOLDER)
+        );
         assert_eq!(store.data_dir(&work), work.join(DATA_FOLDER));
         assert!(store.has_project(&work));
         let _ = fs::remove_dir_all(&work);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_symlinked_data_folder_cannot_be_opted_into() {
+        let root = temp_store("inside-symlink");
+        let store = ProjectStore::new(&root);
+        let work = std::env::temp_dir().join("voidterm-store-inside-link-work");
+        let target = std::env::temp_dir().join("voidterm-store-inside-link-target");
+        let _ = fs::remove_dir_all(&work);
+        let _ = fs::remove_dir_all(&target);
+        fs::create_dir_all(&work).expect("working directory");
+        fs::create_dir_all(&target).expect("target");
+        std::os::unix::fs::symlink(&target, work.join(DATA_FOLDER)).expect("symlink");
+
+        assert!(store.opt_in_inside(&work).is_err());
+        assert!(!store.has_project(&work));
+        assert_ne!(store.data_dir(&work), work.join(DATA_FOLDER));
+        let _ = fs::remove_dir_all(&work);
+        let _ = fs::remove_dir_all(&target);
         let _ = fs::remove_dir_all(&root);
     }
 

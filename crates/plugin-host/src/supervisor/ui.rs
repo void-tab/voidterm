@@ -132,6 +132,11 @@ pub(super) fn subscribe_events(
         .clone()
         .ok_or_else(|| RpcError::internal("this host has no event source"))?;
     let params = parse_params::<EventParams>(params)?;
+    if params.events.is_empty() {
+        return Err(RpcError::invalid_params(
+            "a subscription needs at least one event kind",
+        ));
+    }
     // The capability set holds what the plugin was GRANTED, not what it declared: a
     // grant can only narrow a declaration, so this refuses an event the plugin lost.
     let granted = &running.capabilities.events;
@@ -179,7 +184,9 @@ pub(super) fn unsubscribe_events(
     let id = params
         .id
         .ok_or_else(|| RpcError::invalid_params("`id` must be the subscription to cancel"))?;
-    source.unsubscribe(&running.id, id);
+    source
+        .unsubscribe(&running.id, id)
+        .map_err(RpcError::invalid_params)?;
     Ok(json!({}))
 }
 

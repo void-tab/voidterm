@@ -64,24 +64,50 @@ impl PreparedSession {
     }
 }
 
+/// Environment variables that let untrusted project/session data execute code during shell
+/// startup or dynamic linking. They are never accepted from project or restored-session
+/// environments.
+pub fn is_unsafe_env_key(key: &str) -> bool {
+    matches!(
+        key,
+        "HOME"
+            | "ZDOTDIR"
+            | "BASH_ENV"
+            | "ENV"
+            | "PROMPT_COMMAND"
+            | "PS1"
+            | "PS2"
+            | "PS3"
+            | "PS4"
+            | "SHELLOPTS"
+            | "BASHOPTS"
+            | "IFS"
+            | "LD_PRELOAD"
+            | "LD_LIBRARY_PATH"
+            | "LD_AUDIT"
+    ) || key.starts_with("BASH_FUNC_")
+}
+
 fn spawn_pty(
     shell: &str,
     cwd: Option<&std::path::Path>,
     env: &[(String, String)],
     size: Size,
 ) -> Result<Pty, PtyError> {
-    if env.is_empty() {
-        return Pty::spawn_in(shell, cwd, size);
-    }
     let mut command = std::process::Command::new(shell);
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
-    crate::integration::configure(&mut command, shell);
     for (key, value) in env {
+        if is_unsafe_env_key(key) {
+            continue;
+        }
         command.env(key, value);
     }
-    Pty::spawn_command(command, size)
+    // The integration's own environment (ZDOTDIR, its wrapper) is applied last so project
+    // or session overrides can never redirect its startup files.
+    let nonce = crate::integration::configure(&mut command, shell);
+    Pty::spawn_command_with_nonce(command, size, nonce)
 }
 
 /// A terminal and the local PTY child it is attached to.
@@ -149,6 +175,19 @@ impl LocalSession {
         Self::from_pty(pty, size, scrollback_lines)
     }
 
+    /// Spawn an already configured command with the marker nonce its shell integration
+    /// carries. Without a nonce no OSC 133 marker is trusted.
+    #[cfg(test)]
+    pub(crate) fn spawn_command_with_nonce(
+        command: std::process::Command,
+        size: Size,
+        scrollback_lines: usize,
+        nonce: Option<String>,
+    ) -> Result<Self, PtyError> {
+        let pty = Pty::spawn_command_with_nonce(command, size, nonce)?;
+        Self::from_pty(pty, size, scrollback_lines)
+    }
+
     fn from_pty(pty: Pty, size: Size, scrollback_lines: usize) -> Result<Self, PtyError> {
         let events = pty.events();
         let terminal = Terminal::new(TerminalOptions {
@@ -157,6 +196,7 @@ impl LocalSession {
             ..TerminalOptions::default()
         })?;
         let encoder = KeyEncoder::new()?;
+        let marker_nonce = pty.marker_nonce().map(str::to_owned);
         Ok(Self {
             pty,
             terminal,
@@ -165,7 +205,7 @@ impl LocalSession {
             key_bytes: Vec::new(),
             pending: Vec::new(),
             filtered: Vec::new(),
-            marker_gate: MarkerGate::default(),
+            marker_gate: MarkerGate::new(marker_nonce),
             capture: Capture::new(),
             closed: false,
             exit_status: None,
@@ -184,21 +224,13 @@ impl LocalSession {
         let (effects, closed) = pump(&mut self.terminal, &mut self.pending, |pending| {
             match self.events.try_recv() {
                 Ok(PtyEvent::Data(bytes)) => {
-                    // A full-screen program may emit OSC 133 for its own bookkeeping.
-                    // Only the shell's markers are commands; keep our shell's markers
-                    // (tagged with `;vt=1`) even if a command took the foreground group
-                    // before the bytes were read.
-                    let shell_foreground = self.pty.shell_in_foreground();
-                    if shell_foreground && self.marker_gate.is_idle() {
-                        self.capture.push(&bytes);
-                        pending.extend_from_slice(&bytes);
-                    } else {
-                        self.filtered.clear();
-                        self.marker_gate
-                            .filter(&bytes, shell_foreground, &mut self.filtered);
-                        self.capture.push(&self.filtered);
-                        pending.extend_from_slice(&self.filtered);
-                    }
+                    // A program may emit OSC 133 for its own bookkeeping; only markers
+                    // carrying this session's unguessable shell-integration nonce are
+                    // forwarded to the capture and terminal.
+                    self.filtered.clear();
+                    self.marker_gate.filter(&bytes, &mut self.filtered);
+                    self.capture.push(&self.filtered);
+                    pending.extend_from_slice(&self.filtered);
                     Source::Data
                 }
                 Ok(PtyEvent::Closed) => Source::Closed,

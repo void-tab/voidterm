@@ -5,6 +5,7 @@
 //! are written next to the export, under `export-assets/`.
 
 use std::{
+    collections::HashMap,
     fs,
     io::{self, Write as _},
     path::{Component, Path, PathBuf},
@@ -25,6 +26,13 @@ const IO: u8 = 5;
 /// Long enough for any file name a person or a tool writes, short enough that
 /// a name cannot be a path in disguise.
 const MAX_NAME_LEN: usize = 128;
+
+/// Bounds that keep a tiny attacker-controlled capture or note from exhausting the export.
+const MAX_CAPTURE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_CAPTURE_ROWS: u16 = 256;
+const MAX_CAPTURE_COLS: u16 = 512;
+const MAX_CAPTURE_CELLS: usize = 100_000;
+const MAX_FIGURES: usize = 256;
 
 /// Which code blocks get a figure.
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -57,22 +65,43 @@ pub struct Args {
 /// Export the project as Markdown.
 pub fn run(args: Args) -> ExitCode {
     let settings = ui::Settings::load();
-    if !settings.is_project(&args.project) {
-        eprintln!(
-            "voidterm export: {} is not a project",
-            args.project.display()
-        );
-        return ExitCode::from(NOT_FOUND);
-    }
-    let project = match settings.open_project(&args.project) {
-        Ok(project) => project,
-        Err(error) => {
-            eprintln!("voidterm export: {}: {error}", args.project.display());
+    let project = if settings.is_project(&args.project) {
+        match settings.open_project(&args.project) {
+            Ok(project) => project,
+            Err(error) => {
+                eprintln!("voidterm export: {}: {error}", args.project.display());
+                return ExitCode::from(NOT_FOUND);
+            }
+        }
+    } else {
+        // The command names one folder explicitly: accept a repository supplied
+        // `voidterm/` data folder for this read-only export after verifying it is a real
+        // directory with a project config. Project::open still treats nested data as
+        // untrusted (no startup command, no inherited layout approvals).
+        let data = args.project.join("voidterm");
+        let real_dir = fs::symlink_metadata(&data)
+            .map(|meta| meta.file_type().is_dir())
+            .unwrap_or(false);
+        let config = fs::symlink_metadata(data.join("voidterm.toml"))
+            .map(|meta| meta.file_type().is_file())
+            .unwrap_or(false);
+        if !real_dir || !config {
+            eprintln!(
+                "voidterm export: {} is not a project",
+                args.project.display()
+            );
             return ExitCode::from(NOT_FOUND);
+        }
+        match ui::Project::open(&args.project, &data) {
+            Ok(project) => project,
+            Err(error) => {
+                eprintln!("voidterm export: {}: {error}", args.project.display());
+                return ExitCode::from(NOT_FOUND);
+            }
         }
     };
     let assets = assets_dir(&args.out);
-    if let Err(error) = fs::create_dir_all(&assets) {
+    if let Err(error) = ensure_assets_dir(&assets) {
         eprintln!("voidterm export: {}: {error}", assets.display());
         return ExitCode::from(IO);
     }
@@ -102,6 +131,59 @@ pub fn run(args: Args) -> ExitCode {
     }
 }
 
+/// Create the assets directory, or accept an existing real directory. A symlinked
+/// `export-assets` would redirect every figure write outside the output directory.
+fn ensure_assets_dir(assets: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(assets) {
+        Ok(meta) if meta.file_type().is_dir() => Ok(()),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "export-assets is not a real directory",
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(assets)?;
+            let meta = fs::symlink_metadata(assets)?;
+            if meta.file_type().is_dir() {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "export-assets is not a real directory",
+                ))
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether `path` is a regular non-symlink file contained in the real directory `root`.
+fn regular_file_inside(root: &Path, path: &Path) -> bool {
+    let Ok(root_meta) = fs::symlink_metadata(root) else {
+        return false;
+    };
+    if !root_meta.file_type().is_dir() {
+        return false;
+    }
+    let Ok(root_canon) = fs::canonicalize(root) else {
+        return false;
+    };
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    let Ok(canon) = fs::canonicalize(path) else {
+        return false;
+    };
+    canon.starts_with(&root_canon)
+}
+
+/// Write a figure atomically, replacing any pre-existing symlink rather than following it.
+fn write_figure(path: &Path, content: &str) -> io::Result<()> {
+    fsutil::write_atomic(path, content.as_bytes(), &fsutil::AtomicOptions::new())
+}
+
 /// The directory the report's figures go to.
 fn assets_dir(out: &Path) -> PathBuf {
     let dir = if out == Path::new("-") {
@@ -120,7 +202,7 @@ fn write_out(out: &Path, report: &str) -> io::Result<()> {
         stdout.flush()?;
         return Ok(());
     }
-    fs::write(out, report)
+    fsutil::write_atomic(out, report.as_bytes(), &fsutil::AtomicOptions::new())
 }
 
 /// The Markdown of a note, with its captures turned into figures.
@@ -137,6 +219,8 @@ fn export_markdown(
     let mut out = String::new();
     let mut lines = body.lines();
     let mut source_figures = 0usize;
+    let mut capture_figures = 0usize;
+    let mut capture_cache: HashMap<String, String> = HashMap::new();
     while let Some(line) = lines.next() {
         let Some(delimiter) = fence_delimiter(line) else {
             out.push_str(line);
@@ -168,15 +252,32 @@ fn export_markdown(
         match meta.id.as_deref() {
             // A block whose capture is gone stays the text it was: an empty
             // figure would hide what the note said.
-            Some(id) => match capture_paths(id, snippets, assets) {
-                Some((file, figure)) if file.is_file() => {
-                    out.push_str(&capture_figure(&file, &figure, cols)?)
+            Some(id) => {
+                if let Some(cached) = capture_cache.get(id) {
+                    out.push_str(cached);
+                    continue;
                 }
-                // A capture that is gone, or a name that is not safe to build
-                // a path from: the block stays the text it was.
-                _ => out.push_str(&plain_block(line, &text, &delimiter)),
-            },
-            None if figures == Figures::All => {
+                let rendered = match capture_paths(id, snippets, assets) {
+                    Some((file, figure))
+                        if capture_figures < MAX_FIGURES
+                            && regular_file_inside(snippets, &file)
+                            && capture_file_size_ok(&file) =>
+                    {
+                        let rendered = capture_figure(&file, &figure, cols)?;
+                        capture_figures += 1;
+                        Some(rendered)
+                    }
+                    _ => None,
+                };
+                match rendered {
+                    Some(rendered) => {
+                        capture_cache.insert(id.to_owned(), rendered.clone());
+                        out.push_str(&rendered);
+                    }
+                    None => out.push_str(&plain_block(line, &text, &delimiter)),
+                }
+            }
+            None if figures == Figures::All && source_figures < MAX_FIGURES => {
                 source_figures += 1;
                 out.push_str(&source_figure(&text, assets, cols, source_figures)?);
             }
@@ -184,6 +285,13 @@ fn export_markdown(
         }
     }
     Ok(out)
+}
+
+/// Whether a capture snippet is small enough for the export to read.
+fn capture_file_size_ok(path: &Path) -> bool {
+    fs::metadata(path)
+        .map(|meta| meta.is_file() && meta.len() <= MAX_CAPTURE_BYTES)
+        .unwrap_or(false)
 }
 
 /// The delimiter of a fence-opening line, when the line opens one.
@@ -231,15 +339,21 @@ fn capture_figure(file: &Path, figure: &Path, cols: u16) -> io::Result<String> {
         ),
         None => (24, String::new(), None),
     };
+    let cols = cols.clamp(1, MAX_CAPTURE_COLS);
+    let max_rows = (MAX_CAPTURE_CELLS / usize::from(cols)).max(1);
+    let rows = usize::from(rows)
+        .min(usize::from(MAX_CAPTURE_ROWS))
+        .min(max_rows) as u16;
     let replayed = replay(payload, cols, rows)
         .map_err(|error| io::Error::other(format!("{}: {error}", file.display())))?;
-    fs::write(figure, svg(&replayed.grid, &FigureStyle::default()))?;
+    write_figure(figure, &svg(&replayed.grid, &FigureStyle::default()))?;
     let alt = alt_text(&command, exit_code, &replayed.text);
     // The link names the figure by its own file name, so the two cannot
     // drift apart.
     let name = figure.file_name().unwrap_or_default().to_string_lossy();
     Ok(format!(
-        "![{alt}](export-assets/{name})\n\n{}\n",
+        "![{}](export-assets/{name})\n\n{}\n",
+        escape_markdown_alt(&alt),
         details(&alt, &replayed.text)
     ))
 }
@@ -301,11 +415,12 @@ fn plain_block(line: &str, text: &str, delimiter: &str) -> String {
 /// The figure is named after a counter, not after anything the note wrote,
 /// so the name is a plain file name by construction.
 fn source_figure(text: &str, assets: &Path, cols: u16, index: usize) -> io::Result<String> {
+    let cols = cols.clamp(1, MAX_CAPTURE_COLS);
     let replayed = replay(text.as_bytes(), cols, 24)
         .map_err(|error| io::Error::other(format!("source block: {error}")))?;
     let name = format!("source-{index}");
     let figure = assets.join(format!("{name}.svg"));
-    fs::write(&figure, svg(&replayed.grid, &FigureStyle::default()))?;
+    write_figure(&figure, &svg(&replayed.grid, &FigureStyle::default()))?;
     // The source block's own text is the transcript: it is what the user
     // wrote, and a terminal replay of it would mangle the indentation.
     let alt = format!("source block — {}", lines_of(text));
@@ -340,15 +455,49 @@ fn lines_of(text: &str) -> String {
     }
 }
 
+/// Escape text for HTML element content and attributes.
+fn escape_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Escape a figure's alt text for a Markdown image destination's bracketed label.
+fn escape_markdown_alt(text: &str) -> String {
+    let escaped = escape_html(text);
+    let mut out = String::with_capacity(escaped.len());
+    for ch in escaped.chars() {
+        match ch {
+            '\\' | '[' | ']' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '\n' | '\r' => out.push(' '),
+            _ if ch.is_control() => out.push(' '),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 /// The transcript of a capture, collapsed so it does not drown the report.
+///
+/// The transcript is HTML-escaped inside a `<pre>` block and the summary is escaped too,
+/// so terminal bytes or a capture header cannot inject live Markdown/HTML into the report.
 fn details(alt: &str, text: &str) -> String {
     let mut out = String::from("<details>\n<summary>");
-    out.push_str(alt);
-    out.push_str("</summary>\n\n```\n");
-    out.push_str(text);
-    if !text.ends_with('\n') {
-        out.push('\n');
-    }
-    out.push_str("```\n\n</details>");
+    out.push_str(&escape_html(alt));
+    out.push_str("</summary>\n\n<pre>");
+    out.push_str(&escape_html(text));
+    out.push_str("</pre>\n\n</details>");
     out
 }

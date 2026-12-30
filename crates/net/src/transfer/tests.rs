@@ -122,6 +122,26 @@ fn sha256(bytes: &[u8]) -> String {
 }
 
 #[test]
+fn oversized_or_zero_chunk_configuration_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.bin");
+    std::fs::write(&source, b"data").unwrap();
+    let (tx, _rx) = bounded(4);
+    let service = TransferService::new(tx);
+    for chunk in [0, MAX_CHUNK + 1, usize::MAX] {
+        let mut cfg = config("badchunk");
+        cfg.chunk = chunk;
+        let error = service
+            .upload(&source, "remote.bin", MemoryIo::new(), cfg)
+            .expect_err("invalid chunk must be rejected before spawning a worker");
+        assert!(
+            matches!(error, NetError::Invalid(_)),
+            "chunk {chunk} gave {error:?}"
+        );
+    }
+}
+
+#[test]
 fn upload_download_round_trip() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source.bin");

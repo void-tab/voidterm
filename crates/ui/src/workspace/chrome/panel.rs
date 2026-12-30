@@ -25,8 +25,7 @@ impl Workspace {
             .sections()
             .into_iter()
             .map(|(plugin, section)| sidebar::PluginSection {
-                plugin,
-                items: self.plugins.state.items_for(&section.id),
+                items: self.plugins.state.items_for(&plugin, &section.id),
                 section,
             })
             .collect();

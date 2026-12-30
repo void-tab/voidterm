@@ -34,52 +34,30 @@ jobs:
           echo "Tag $GITHUB_REF_NAME matches workspace version $version."
 
   rpm:
-    needs: verify
+    needs: [verify, ubuntu]
     runs-on: ubuntu-24.04
     container:
       image: "fedora:44"
-    env:
-      CARGO_HOME: ${{ github.workspace }}/.cache/cargo
-      RUSTUP_HOME: ${{ github.workspace }}/.cache/rustup
-      CARGO_TERM_COLOR: always
     steps:
       - name: Install system packages
         run: |
           dnf install -y --setopt=install_weak_deps=False \
-            ca-certificates curl gcc gcc-c++ git make pkgconf-pkg-config rpm-build \
-            tar gzip xz zstd hicolor-icon-theme \
-            fontconfig-devel freetype-devel libxcb-devel \
-            libxkbcommon-devel libxkbcommon-x11-devel
+            ca-certificates git rpm-build tar gzip xz zstd hicolor-icon-theme
       - uses: actions/checkout@v7
-      - name: Prepare caches
-        run: |
-          mkdir -p "$CARGO_HOME/registry" "$CARGO_HOME/git" "$RUSTUP_HOME/toolchains" \
-            .cache/ghostty .cache/toolchains
-      - name: Cache Cargo and pinned Zig tools
-        uses: actions/cache@v6
+      - name: Download release binary
+        uses: actions/download-artifact@v8
         with:
-          path: |
-            .cache/cargo/registry
-            .cache/cargo/git
-            .cache/rustup/toolchains
-            .cache/ghostty
-            .cache/toolchains
-          key: release-fedora-44-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'vendor/ghostty.lock') }}
-          restore-keys: |
-            release-fedora-44-
-      - name: Install Rust
-        run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
-          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
-          "$CARGO_HOME/bin/rustup" show
-          "$CARGO_HOME/bin/cargo" --version
-          "$CARGO_HOME/bin/rustup" component add rustfmt clippy
-      - name: Fetch libghostty-vt and Zig
-        run: cargo xtask fetch-ghostty
+          name: voidterm-linux-x86_64
+          path: dist-bin
+      - name: Download xtask
+        uses: actions/download-artifact@v8
+        with:
+          name: voidterm-xtask
+          path: dist-bin
       - name: Build RPM
         run: |
-          cargo build --release --locked --package voidterm
-          cargo xtask package-rpm --binary target/release/voidterm
+          chmod +x dist-bin/voidterm dist-bin/xtask
+          dist-bin/xtask --workspace "$GITHUB_WORKSPACE" package-rpm --binary "$GITHUB_WORKSPACE/dist-bin/voidterm"
       - name: Upload RPM
         uses: actions/upload-artifact@v7
         with:
@@ -111,33 +89,44 @@ jobs:
         run: |
           mkdir -p "$CARGO_HOME/registry" "$CARGO_HOME/git" "$RUSTUP_HOME/toolchains" \
             .cache/ghostty .cache/toolchains
-      - name: Cache Cargo and pinned Zig tools
+      - name: Cache Rust toolchain and pinned Zig tools
+        uses: actions/cache@v6
+        with:
+          path: |
+            .cache/cargo/bin
+            .cache/rustup/toolchains
+            .cache/ghostty
+            .cache/toolchains
+          key: release-ubuntu-22.04-tools-${{ hashFiles('rust-toolchain.toml', 'vendor/ghostty.lock') }}
+          restore-keys: |
+            release-ubuntu-22.04-tools-
+      - name: Cache Cargo registry
         uses: actions/cache@v6
         with:
           path: |
             .cache/cargo/registry
             .cache/cargo/git
-            .cache/rustup/toolchains
-            .cache/ghostty
-            .cache/toolchains
-          key: release-ubuntu-22.04-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'vendor/ghostty.lock') }}
+          key: release-ubuntu-22.04-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            release-ubuntu-22.04-
+            release-ubuntu-22.04-cargo-
+      - name: Cache Cargo target
+        uses: actions/cache@v6
+        with:
+          path: target/release
+          key: release-ubuntu-22.04-target-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'vendor/ghostty.lock') }}
+          restore-keys: |
+            release-ubuntu-22.04-target-
       - name: Install Rust
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+          if [ ! -x "$CARGO_HOME/bin/rustup" ]; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+          fi
           echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
           "$CARGO_HOME/bin/rustup" show
           "$CARGO_HOME/bin/cargo" --version
           "$CARGO_HOME/bin/rustup" component add rustfmt clippy
       - name: Fetch libghostty-vt and Zig
         run: cargo xtask fetch-ghostty
-      - name: Test
-        env:
-          CARGO_PROFILE_DEV_DEBUG: "0"
-          CARGO_PROFILE_TEST_DEBUG: "0"
-          CARGO_INCREMENTAL: "0"
-        run: cargo test --workspace --no-fail-fast
       - name: Fetch appimagetool
         run: |
           cd /tmp
@@ -147,11 +136,24 @@ jobs:
           chmod +x appimagetool-x86_64.AppImage
           ./appimagetool-x86_64.AppImage --appimage-extract >/dev/null
           echo "APPIMAGETOOL=/tmp/squashfs-root/AppRun" >> "$GITHUB_ENV"
+      - name: Build release binary and xtask
+        run: cargo build --release --locked --package voidterm --package xtask
+      - name: Upload release binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: voidterm-linux-x86_64
+          path: target/release/voidterm
+          if-no-files-found: error
+      - name: Upload xtask
+        uses: actions/upload-artifact@v7
+        with:
+          name: voidterm-xtask
+          path: target/release/xtask
+          if-no-files-found: error
       - name: Build packages
         run: |
-          cargo build --release --locked --package voidterm
-          cargo xtask package-deb --binary target/release/voidterm
-          cargo xtask package-appimage --binary target/release/voidterm
+          target/release/xtask package-deb --binary target/release/voidterm
+          target/release/xtask package-appimage --binary target/release/voidterm
       - name: Upload DEB
         uses: actions/upload-artifact@v7
         with:

@@ -41,6 +41,12 @@ mod tests;
 /// Default upload chunk size, in raw bytes.
 pub const DEFAULT_CHUNK: usize = 2048;
 
+/// Largest upload chunk a caller may request, in raw bytes.
+///
+/// The worker allocates one buffer of this size, so an unbounded caller value could abort
+/// the process on allocation failure.
+pub const MAX_CHUNK: usize = 1024 * 1024;
+
 /// Default cap on the size of a transferred file, in decoded bytes.
 ///
 /// The cap is always on: a transfer a peer can grow without bound ends with the process being
@@ -374,6 +380,11 @@ fn validate(remote: &str, config: &TransferConfig) -> Result<(), NetError> {
         return Err(NetError::Invalid(
             "chunk size must be greater than zero".into(),
         ));
+    }
+    if config.chunk > MAX_CHUNK {
+        return Err(NetError::Invalid(format!(
+            "chunk size must be at most {MAX_CHUNK} bytes"
+        )));
     }
     if config.nonce.is_empty() {
         return Err(NetError::Invalid("transfer nonce is required".into()));

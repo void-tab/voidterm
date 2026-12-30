@@ -14,6 +14,7 @@ use std::{
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
     process::Command,
+    sync::LazyLock,
 };
 
 /// A host we can open a terminal on.
@@ -158,12 +159,22 @@ pub(crate) fn remote_command(
     command
 }
 
+/// A private fallback directory with an unpredictable suffix, created once per process so
+/// every tab for a host shares the same control master socket.
+static FALLBACK_RUNTIME: LazyLock<PathBuf> = LazyLock::new(|| {
+    env::temp_dir()
+        .join(format!(
+            "voidterm-{}-{}",
+            std::process::id(),
+            ulid::Ulid::generate()
+        ))
+        .join("ssh")
+});
+
 fn runtime_dir() -> PathBuf {
     match env::var_os("XDG_RUNTIME_DIR") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir).join("voidterm").join("ssh"),
-        _ => env::temp_dir()
-            .join(format!("voidterm-{}", std::process::id()))
-            .join("ssh"),
+        _ => FALLBACK_RUNTIME.clone(),
     }
 }
 

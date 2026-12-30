@@ -20,6 +20,9 @@ jobs:
       CARGO_HOME: ${{ github.workspace }}/.cache/cargo
       RUSTUP_HOME: ${{ github.workspace }}/.cache/rustup
       CARGO_TERM_COLOR: always
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v7
       - name: Install system packages
@@ -34,21 +37,38 @@ jobs:
         run: |
           mkdir -p "$CARGO_HOME/registry" "$CARGO_HOME/git" "$RUSTUP_HOME/toolchains" \
             .cache/ghostty .cache/toolchains
-      - name: Cache Cargo and pinned Zig tools
+      - name: Cache Rust toolchain and pinned Zig tools
+        uses: actions/cache@v6
+        with:
+          path: |
+            .cache/cargo/bin
+            .cache/rustup/toolchains
+            .cache/ghostty
+            .cache/toolchains
+          key: ci-ubuntu-24.04-tools-${{ hashFiles('rust-toolchain.toml', 'vendor/ghostty.lock') }}
+          restore-keys: |
+            ci-ubuntu-24.04-tools-
+      - name: Cache Cargo registry
         uses: actions/cache@v6
         with:
           path: |
             .cache/cargo/registry
             .cache/cargo/git
-            .cache/rustup/toolchains
-            .cache/ghostty
-            .cache/toolchains
-          key: ci-ubuntu-24.04-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'vendor/ghostty.lock') }}
+          key: ci-ubuntu-24.04-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ci-ubuntu-24.04-
+            ci-ubuntu-24.04-cargo-
+      - name: Cache Cargo target
+        uses: actions/cache@v6
+        with:
+          path: target/debug
+          key: ci-ubuntu-24.04-target-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'vendor/ghostty.lock') }}
+          restore-keys: |
+            ci-ubuntu-24.04-target-
       - name: Install Rust
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+          if [ ! -x "$CARGO_HOME/bin/rustup" ]; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+          fi
           echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
           "$CARGO_HOME/bin/rustup" show
           "$CARGO_HOME/bin/cargo" --version
@@ -60,10 +80,6 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
-        env:
-          CARGO_PROFILE_DEV_DEBUG: "0"
-          CARGO_PROFILE_TEST_DEBUG: "0"
-          CARGO_INCREMENTAL: "0"
         run: cargo test --workspace --no-fail-fast
 
   licenses:

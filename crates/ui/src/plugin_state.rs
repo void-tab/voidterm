@@ -243,12 +243,14 @@ impl PluginUiState {
         sections
     }
 
-    /// The items in `section`, ordered by id with plugin id as the tiebreak.
-    pub fn items_for(&self, section: &str) -> Vec<(PluginId, SidebarItem)> {
+    /// The items `plugin` contributed to `section`, ordered by id with plugin id as the
+    /// tiebreak. Items are scoped to the plugin that owns the section, so one plugin cannot
+    /// inject rows into another plugin's sidebar section.
+    pub fn items_for(&self, plugin: &PluginId, section: &str) -> Vec<(PluginId, SidebarItem)> {
         let mut items: Vec<_> = self
             .items
             .iter()
-            .filter(|(_, item)| item.section == section)
+            .filter(|((owner, _), item)| owner == plugin && item.section == section)
             .map(|((plugin, _), item)| (plugin.clone(), item.clone()))
             .collect();
         items.sort_by(|(left_plugin, left), (right_plugin, right)| {
@@ -388,7 +390,7 @@ mod tests {
         state.remove_plugin(&demo);
 
         assert!(state.sections().iter().all(|(owner, _)| owner == &other));
-        assert!(state.items_for("main").is_empty());
+        assert!(state.items_for(&demo, "main").is_empty());
         // The pane the plugin opened goes with it.
         assert!(state.sidebar_panes().is_empty());
         assert!(state.close_pane(&demo, &pane).is_none());
@@ -448,11 +450,17 @@ mod tests {
             Contribution::SidebarItem(item("main", "aaa", "Beta first item")),
         );
 
-        let items = state.items_for("main");
-        let item_ids: Vec<_> = items.iter().map(|(_, item)| item.id.as_str()).collect();
-        assert_eq!(item_ids, ["aaa", "same", "same"]);
-        assert_eq!(items[1].0, alpha);
-        assert_eq!(items[2].0, beta);
+        let alpha_items = state.items_for(&alpha, "main");
+        assert_eq!(alpha_items.len(), 1);
+        assert_eq!(alpha_items[0].1.id, "same");
+        assert_eq!(alpha_items[0].0, alpha);
+        let beta_items = state.items_for(&beta, "main");
+        let beta_ids: Vec<_> = beta_items
+            .iter()
+            .map(|(_, item)| item.id.as_str())
+            .collect();
+        assert_eq!(beta_ids, ["aaa", "same"]);
+        assert_eq!(beta_items[0].0, beta);
 
         let mut status = StatusItem {
             id: "b".to_owned(),

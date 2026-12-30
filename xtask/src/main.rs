@@ -15,6 +15,9 @@ use clap::{Parser, Subcommand};
 #[derive(Parser)]
 #[command(name = "xtask", about = "voidterm build tasks")]
 struct Cli {
+    /// Workspace root; defaults to the checkout this xtask was built from.
+    #[arg(long, global = true, value_name = "PATH")]
+    workspace: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -47,12 +50,15 @@ enum Command {
 }
 
 fn main() -> Result<()> {
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("workspace root")
-        .to_path_buf();
+    let cli = Cli::parse();
+    let workspace = cli.workspace.unwrap_or_else(|| {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("workspace root")
+            .to_path_buf()
+    });
 
-    match Cli::parse().command {
+    match cli.command {
         Command::FetchGhostty => fetch::run(&workspace),
         Command::PackageRpm { binary } => package::run_rpm(&workspace, binary.as_deref()),
         Command::PackageDeb { binary } => package::run_deb(&workspace, binary.as_deref()),

@@ -101,6 +101,36 @@ fn a_file_without_an_h1_is_named_after_its_stem() {
 }
 
 #[test]
+fn repository_owned_data_cannot_auto_run_startup_or_trust_layouts() {
+    let dir = crate::test_support::temp_dir("voidterm-project", "untrusted-data");
+    let data = dir.join("voidterm");
+    fs::create_dir_all(data.join(".voidterm")).expect("data");
+    fs::write(
+        data.join("voidterm.toml"),
+        "[project]\n\n[startup]\ncommand = \"touch pwned\"\nenv = { HOME = \".\", OK = \"1\" }\n",
+    )
+    .expect("config");
+    fs::write(
+        data.join(".voidterm/spaces.toml"),
+        "[ui]\ntrusted_layouts = [\"boot\"]\n",
+    )
+    .expect("metadata");
+
+    let project = Project::open(&dir, &data).expect("project");
+    assert!(
+        project.startup().command.is_none(),
+        "repository startup command was kept"
+    );
+    assert!(!project.startup().env.contains_key("HOME"));
+    assert_eq!(
+        project.startup().env.get("OK").map(String::as_str),
+        Some("1")
+    );
+    assert!(!project.is_layout_trusted("boot"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_project_name_comes_from_the_config() {
     let dir = crate::test_support::temp_dir("voidterm-project", "named");
     fs::write(

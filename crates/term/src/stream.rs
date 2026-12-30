@@ -14,6 +14,7 @@ use vt::{
 };
 
 use crate::capture::Capture;
+use crate::marker_gate::MarkerGate;
 use crate::pump::{Source, encode_key, pump};
 use crate::wake::Wake;
 
@@ -45,6 +46,11 @@ pub struct StreamSession {
     key_bytes: Vec<u8>,
     /// Raw bytes received from the peer, for command ranges and markers.
     capture: Capture,
+    /// A stream peer is not the local shell integration: no OSC 133 marker it sends is
+    /// trusted without a local nonce, so the gate drops all of them.
+    marker_gate: MarkerGate,
+    /// Scratch for filtered stream output.
+    filtered: Vec<u8>,
     /// Where resize requests for a multiplexed peer go, when there is one.
     resize_peer: Option<Sender<Size>>,
     /// The reader's wake handle, when the transport's reader supplies one.
@@ -93,6 +99,8 @@ impl StreamSession {
             outbox: Vec::new(),
             key_bytes: Vec::new(),
             capture: Capture::new(),
+            marker_gate: MarkerGate::default(),
+            filtered: Vec::new(),
             resize_peer: None,
             wake,
             closed: false,
@@ -116,8 +124,10 @@ impl StreamSession {
             .try_recv()
         {
             Ok(bytes) => {
-                self.capture.push(&bytes);
-                pending.extend_from_slice(&bytes);
+                self.filtered.clear();
+                self.marker_gate.filter(&bytes, &mut self.filtered);
+                self.capture.push(&self.filtered);
+                pending.extend_from_slice(&self.filtered);
                 Source::Data
             }
             Err(TryRecvError::Empty) => Source::Empty,

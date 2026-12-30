@@ -153,7 +153,8 @@ fn ctrl_shift_e_inserts_the_last_command_when_nothing_is_selected() {
     fs::write(
         &script,
         "#!/bin/sh\n\
-         printf '\\033]133;A\\007\\033]133;C;cmdline=echo hi\\007\\033[31mhi\\033[0m\\r\\n\\033]133;D;0\\007'\n\
+         n=\"$VOIDTERM_MARKER_NONCE\"\n\
+         printf '\\033]133;A;vtn=%s\\007\\033]133;C;cmdline=echo hi;vtn=%s\\007\\033[31mhi\\033[0m\\r\\n\\033]133;D;0;vtn=%s\\007' \"$n\" \"$n\" \"$n\"\n\
          while IFS= read -r line; do :; done\n",
     )
     .expect("fake shell");

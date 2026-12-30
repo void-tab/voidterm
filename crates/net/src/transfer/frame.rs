@@ -11,8 +11,8 @@ pub(super) fn read_frame(
     let begin = format!("__VT_BEGIN_{nonce}__");
     let end = format!("__VT_END_{nonce}__");
     let mut buffer = Vec::new();
-    // `scanned` is the first byte not yet split into lines. Only new bytes are examined on
-    // each read; the trailing partial line is re-examined until its newline arrives.
+    // `scanned` is the start of the first line not yet checked. New bytes are searched only
+    // once, starting at `old_len`, so a long newline-free payload stays O(n).
     let mut scanned = 0usize;
     let mut pending_begin: Option<(usize, usize)> = None;
     loop {
@@ -30,6 +30,7 @@ pub(super) fn read_frame(
                 "transfer timed out waiting for the END marker",
             ));
         }
+        let old_len = buffer.len();
         buffer.extend_from_slice(&chunk);
         if buffer.len() > cap {
             return Err(Failure::error(format!(
@@ -39,8 +40,11 @@ pub(super) fn read_frame(
 
         let mut last_end: Option<(usize, usize)> = None;
         let mut begin_at_end: Option<(usize, usize)> = None;
-        while let Some(offset) = buffer[scanned..].iter().position(|byte| *byte == b'\n') {
-            let newline = scanned + offset;
+        // Only the newly appended bytes can contain new newlines. A complete line may start
+        // in an earlier chunk (`scanned`), but its terminator lies at or after `old_len`.
+        let mut search_from = old_len.max(scanned);
+        while let Some(offset) = buffer[search_from..].iter().position(|byte| *byte == b'\n') {
+            let newline = search_from + offset;
             let content_end = if newline > scanned && buffer[newline - 1] == b'\r' {
                 newline - 1
             } else {
@@ -54,17 +58,19 @@ pub(super) fn read_frame(
                 begin_at_end = pending_begin;
             }
             scanned = newline + 1;
+            search_from = scanned;
         }
-        // The final line may not have its newline yet. An END there is a complete marker
-        // just like the old whole-buffer scan treated it; a partial BEGIN stays unscanned
-        // until its newline arrives, since more bytes may still extend it.
+        // The final line may not have its newline yet. Compare only its length against the
+        // END marker (constant work) instead of rescanning an arbitrary partial line.
         if scanned < buffer.len() {
             let content_end = if buffer[buffer.len() - 1] == b'\r' {
                 buffer.len() - 1
             } else {
                 buffer.len()
             };
-            if &buffer[scanned..content_end] == end.as_bytes() {
+            if content_end.saturating_sub(scanned) == end.len()
+                && &buffer[scanned..content_end] == end.as_bytes()
+            {
                 last_end = Some((scanned, buffer.len()));
                 begin_at_end = pending_begin;
             }

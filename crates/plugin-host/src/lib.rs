@@ -333,7 +333,7 @@ pub trait HostEvents: Send + Sync {
     ) -> Result<u64, String>;
 
     /// Cancel a subscription the plugin owns.
-    fn unsubscribe(&self, plugin: &PluginId, id: u64);
+    fn unsubscribe(&self, plugin: &PluginId, id: u64) -> Result<(), String>;
 }
 
 /// A supervisor error.

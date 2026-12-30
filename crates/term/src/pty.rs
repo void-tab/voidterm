@@ -90,6 +90,8 @@ pub struct Pty {
     wake: Wake,
     reader: Option<JoinHandle<()>>,
     writer: Option<WriteQueue>,
+    /// The marker nonce the shell integration scripts carry, when a shell was configured.
+    marker_nonce: Option<String>,
 }
 
 /// The input side of the PTY: a queue the UI hands bytes to and a thread that writes
@@ -117,8 +119,8 @@ impl Pty {
         if let Some(cwd) = cwd {
             command.current_dir(cwd);
         }
-        crate::integration::configure(&mut command, shell);
-        Self::spawn_command(command, size)
+        let nonce = crate::integration::configure(&mut command, shell);
+        Self::spawn_command_with_nonce(command, size, nonce)
     }
 
     /// Start an already configured command on a new PTY whose grid is `size`.
@@ -128,8 +130,18 @@ impl Pty {
     /// `VOIDTERM`, and the pi-tui/omp image capability hints, and becomes
     /// the session leader of the slave, which is
     /// its controlling terminal.
+    pub fn spawn_command(command: Command, size: Size) -> Result<Self, PtyError> {
+        Self::spawn_command_with_nonce(command, size, None)
+    }
+
+    /// Spawn an already configured command and remember the marker nonce its shell
+    /// integration script carries (if any).
     #[allow(unsafe_code)] // `pre_exec` and the libc calls it makes between fork and exec
-    pub fn spawn_command(mut command: Command, size: Size) -> Result<Self, PtyError> {
+    pub(crate) fn spawn_command_with_nonce(
+        mut command: Command,
+        size: Size,
+        marker_nonce: Option<String>,
+    ) -> Result<Self, PtyError> {
         let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)
             .map_err(io_errno)?;
         // The writer thread must never park the window on a full pty buffer, and the
@@ -247,7 +259,13 @@ impl Pty {
             wake,
             reader: Some(reader),
             writer,
+            marker_nonce,
         })
+    }
+
+    /// The marker nonce the shell integration scripts carry, when one was configured.
+    pub(crate) fn marker_nonce(&self) -> Option<&str> {
+        self.marker_nonce.as_deref()
     }
 
     /// A clone of the channel the reader thread publishes on.
@@ -324,11 +342,6 @@ impl Pty {
     /// The child becomes the session leader, so its pid is its process group id.
     pub(crate) fn shell_pgid(&self) -> u32 {
         self.child.id()
-    }
-
-    /// Whether the original shell currently owns the terminal's foreground group.
-    pub(crate) fn shell_in_foreground(&self) -> bool {
-        self.foreground_pgid() == Some(self.shell_pgid())
     }
 
     /// The name of the process currently in the terminal's foreground process group, as

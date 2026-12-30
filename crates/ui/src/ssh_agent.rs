@@ -404,6 +404,14 @@ impl AgentRpc {
             frame.payload[5 + path_len],
         ]) as usize;
         let mut at = 6 + path_len;
+        // Every entry record is at least three bytes (flag + name length), so a count
+        // that cannot fit in the remaining payload is malformed. Reject before reserving
+        // memory, with a fixed upper bound as well.
+        const MAX_REMOTE_ENTRIES: usize = 100_000;
+        let remaining = frame.payload.len().saturating_sub(at);
+        if count > MAX_REMOTE_ENTRIES || count > remaining / 3 {
+            return Err("bad directory listing from the agent".to_owned());
+        }
         let mut entries = Vec::with_capacity(count);
         for _ in 0..count {
             if at + 3 > frame.payload.len() {
@@ -620,6 +628,34 @@ mod tests {
             "the agent stream did not keep raw capture bytes for command blocks and recordings"
         );
         drop(session);
+        drop(agent);
+        let _ = server_thread.join();
+    }
+
+    #[test]
+    fn a_malformed_list_result_count_is_rejected_without_allocating() {
+        use std::io::Write as _;
+        let (server, client) = UnixStream::pair().expect("socket pair");
+        let server_thread = thread::spawn(move || {
+            let mut reader = std::io::BufReader::new(server.try_clone().expect("clone"));
+            let mut writer = server;
+            if let Ok(Some(frame)) = term::agent::read_frame(&mut reader) {
+                let mut payload = Vec::new();
+                payload.extend_from_slice(&0u16.to_be_bytes());
+                payload.extend_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
+                let response = term::agent::encode(FS_LIST_RESULT, frame.id, &payload);
+                let _ = writer.write_all(&response);
+                let _ = writer.flush();
+            }
+        });
+        let agent = test_client(client);
+        let rpc = agent.rpc();
+        let error = match rpc.list_dir("/") {
+            Ok(_) => panic!("a bogus count must be rejected before allocation"),
+            Err(error) => error,
+        };
+        assert!(error.contains("bad directory listing"), "{error}");
+        drop(rpc);
         drop(agent);
         let _ = server_thread.join();
     }

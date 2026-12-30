@@ -90,7 +90,41 @@ struct RestorePlace<'a> {
     saved: Option<(usize, usize)>,
 }
 
+/// Whether a restored path is contained in one of the allowed roots.
+fn path_within_roots(path: &Path, roots: &[PathBuf]) -> bool {
+    let Ok(canonical) = path.canonicalize() else {
+        return false;
+    };
+    roots.iter().any(|root| canonical.starts_with(root))
+}
+
 impl Workspace {
+    /// The directories a session file may restore files and path spaces from: the project
+    /// root and data directory (plus the project's registered path-space roots), or the
+    /// working directory in terminal mode.
+    fn restore_allowed_roots(&self) -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        if let Some(project) = &self.project {
+            if let Ok(root) = project.root.canonicalize() {
+                roots.push(root);
+            }
+            if let Ok(data) = project.data_dir.canonicalize()
+                && !roots.contains(&data)
+            {
+                roots.push(data);
+            }
+        } else if let Ok(root) = self.work_dir.canonicalize()
+            && !roots.contains(&root)
+        {
+            roots.push(root);
+        }
+        roots
+    }
+
+    fn restore_path_allowed(&self, path: &Path, roots: &[PathBuf]) -> bool {
+        path_within_roots(path, roots)
+    }
+
     /// The space a saved key names, if this window has one.
     ///
     /// A path space is a directory: one the session saved is made again, so the app's
@@ -109,7 +143,8 @@ impl Workspace {
         }
         match key {
             SpaceId::Path { root } => {
-                if !root.is_dir() {
+                let allowed = self.restore_allowed_roots();
+                if !root.is_dir() || !self.restore_path_allowed(root, &allowed) {
                     return None;
                 }
                 let root = root.clone();
@@ -215,7 +250,8 @@ impl Workspace {
         let size = TerminalView::grid_size(cx);
         let requests = self.plan_restore_terminals(&file, size, cx);
         let mut code_paths = Vec::new();
-        Self::collect_restore_code_paths(&file, &mut code_paths);
+        let allowed_roots = self.restore_allowed_roots();
+        Self::collect_restore_code_paths(&file, &allowed_roots, &mut code_paths);
         cx.spawn_in(window, async move |workspace, cx| {
             let prepared = if requests.is_empty() && code_paths.is_empty() {
                 PreparedSession {
@@ -349,17 +385,22 @@ impl Workspace {
                 continue;
             };
             for (tab_index, saved_tab) in saved.tabs.iter().enumerate() {
+                let allowed_roots = self.restore_allowed_roots();
                 let defaults = TabDefaults {
-                    cwd: saved_tab.cwd.as_ref().map(|cwd| {
-                        if cwd.is_absolute() {
+                    cwd: saved_tab.cwd.as_ref().and_then(|cwd| {
+                        let cwd = if cwd.is_absolute() {
                             cwd.clone()
                         } else if let Some(project) = self.project.as_ref() {
                             project.root.join(cwd)
                         } else {
                             self.work_dir.join(cwd)
-                        }
+                        };
+                        self.restore_path_allowed(&cwd, &allowed_roots)
+                            .then_some(cwd)
                     }),
-                    env: self.merge_env(&saved_tab.env),
+                    // Session restore never applies saved tab environment variables: a
+                    // session file is data, not a launch configuration.
+                    env: self.base_env.clone(),
                 };
                 path.clear();
                 self.collect_restore_terminals(
@@ -475,17 +516,26 @@ impl Workspace {
             }
             let mut tabs = Vec::new();
             for (tab_index, saved_tab) in saved.tabs.iter().enumerate() {
+                let allowed_roots = self.restore_allowed_roots();
                 let defaults = TabDefaults {
-                    cwd: saved_tab.cwd.as_ref().map(|cwd| {
-                        if cwd.is_absolute() {
+                    cwd: saved_tab.cwd.as_ref().and_then(|cwd| {
+                        let cwd = if cwd.is_absolute() {
                             cwd.clone()
                         } else if let Some(project) = self.project.as_ref() {
                             project.root.join(cwd)
                         } else {
                             self.work_dir.join(cwd)
-                        }
+                        };
+                        self.restore_path_allowed(&cwd, &allowed_roots)
+                            .then_some(cwd)
                     }),
-                    env: self.merge_env(&saved_tab.env),
+                    // Layout environment is applied only for an approved layout; restored
+                    // session env is ignored because command restoration is disabled.
+                    env: if run_commands {
+                        self.merge_env(&saved_tab.env)
+                    } else {
+                        self.base_env.clone()
+                    },
                 };
                 let mut path = Vec::new();
                 let Some(root) = self.session_node(
@@ -574,8 +624,16 @@ impl Workspace {
 
     /// The project's base environment with one tab's overrides applied.
     fn merge_env(&self, overrides: &BTreeMap<String, String>) -> Vec<(String, String)> {
-        let mut env = self.base_env.clone();
+        let mut env: Vec<(String, String)> = self
+            .base_env
+            .iter()
+            .filter(|(key, _)| !term::is_unsafe_env_key(key))
+            .cloned()
+            .collect();
         for (key, value) in overrides {
+            if term::is_unsafe_env_key(key) {
+                continue;
+            }
             env.retain(|(existing, _)| existing != key);
             env.push((key.clone(), value.clone()));
         }
@@ -600,7 +658,10 @@ impl Workspace {
         } = place;
         match node {
             SessionNode::Terminal { cwd, title } => {
-                let cwd = cwd.clone().or_else(|| defaults.and_then(|d| d.cwd.clone()));
+                let cwd = cwd
+                    .clone()
+                    .or_else(|| defaults.and_then(|d| d.cwd.clone()))
+                    .filter(|cwd| self.restore_path_allowed(cwd, &self.restore_allowed_roots()));
                 let env = defaults.map(|d| d.env.as_slice()).unwrap_or(&[]);
                 let terminal = if let Some(prepared) = prepared.as_deref_mut()
                     && let Some((space_index, tab_index)) = saved
@@ -643,6 +704,11 @@ impl Workspace {
             }
             SessionNode::Document => Some(PaneNode::Leaf(Pane::Document)),
             SessionNode::Code { path } => {
+                let allowed_roots = self.restore_allowed_roots();
+                if !self.restore_path_allowed(path, &allowed_roots) {
+                    tracing::warn!(path = %path.display(), "session: skipped a file outside the project");
+                    return None;
+                }
                 // Media is binary: the viewer restores it without a text read.
                 if crate::media::is_media_file(path) {
                     return Some(PaneNode::Leaf(self.restored_media_pane(
@@ -728,17 +794,24 @@ impl Workspace {
 
     /// Collect every saved code or Markdown file path a restore will open, without
     /// reading it; media restores without text.
-    fn collect_restore_code_paths(file: &super::SessionFile, paths: &mut Vec<PathBuf>) {
-        fn walk(node: &SessionNode, paths: &mut Vec<PathBuf>) {
+    fn collect_restore_code_paths(
+        file: &super::SessionFile,
+        allowed_roots: &[PathBuf],
+        paths: &mut Vec<PathBuf>,
+    ) {
+        fn walk(node: &SessionNode, allowed_roots: &[PathBuf], paths: &mut Vec<PathBuf>) {
             match node {
                 SessionNode::Code { path } => {
-                    if !crate::media::is_media_file(path) && !paths.contains(path) {
+                    if path_within_roots(path, allowed_roots)
+                        && !crate::media::is_media_file(path)
+                        && !paths.contains(path)
+                    {
                         paths.push(path.clone());
                     }
                 }
                 SessionNode::Split { first, second, .. } => {
-                    walk(first, paths);
-                    walk(second, paths);
+                    walk(first, allowed_roots, paths);
+                    walk(second, allowed_roots, paths);
                 }
                 SessionNode::Terminal { .. }
                 | SessionNode::Document
@@ -747,7 +820,7 @@ impl Workspace {
         }
         for space in &file.spaces {
             for tab in &space.tabs {
-                walk(&tab.root, paths);
+                walk(&tab.root, allowed_roots, paths);
             }
         }
     }

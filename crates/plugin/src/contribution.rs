@@ -398,6 +398,12 @@ pub enum ContributionError {
     EmptyStatusText { id: String },
     #[error("menu item `{id}` has order {order}, outside -1000..=1000")]
     MenuOrderOutOfRange { id: String, order: i32 },
+    #[error("command `{command}` has an unsafe default key `{key}`: {reason}")]
+    InvalidDefaultKey {
+        command: String,
+        key: String,
+        reason: &'static str,
+    },
     #[error("command `{command}` is outside plugin `{plugin}` namespace")]
     CommandOutsideNamespace { command: String, plugin: String },
     #[error("command `{command}` is invalid: {source}")]
@@ -434,7 +440,54 @@ fn validate_command(
     plugin: &PluginId,
 ) -> Result<(), ContributionError> {
     validate_command_namespace(&command.id, plugin)?;
-    check_title("command", command.id.as_ref(), &command.title)
+    check_title("command", command.id.as_ref(), &command.title)?;
+    for key in &command.default_keys {
+        validate_default_key(key).map_err(|reason| ContributionError::InvalidDefaultKey {
+            command: command.id.to_string(),
+            key: key.clone(),
+            reason,
+        })?;
+    }
+    Ok(())
+}
+
+/// Validate one plugin-supplied key chord.
+///
+/// A plugin key must contain an explicit non-shift modifier (Ctrl, Alt, or the platform
+/// modifier) and a key token, so a plugin cannot bind bare printable keys globally and
+/// intercept terminal or editor input.
+pub fn validate_default_key(raw: &str) -> Result<(), &'static str> {
+    let chord = raw.trim();
+    if chord.is_empty() {
+        return Err("empty key chord");
+    }
+    if chord
+        .chars()
+        .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return Err("key chord contains whitespace or a control character");
+    }
+    let mut has_modifier = false;
+    let mut has_key = false;
+    for part in chord.split(['+', '-']) {
+        let part = part.trim().to_ascii_lowercase();
+        if part.is_empty() {
+            return Err("malformed key chord");
+        }
+        match part.as_str() {
+            "ctrl" | "control" | "alt" | "option" | "cmd" | "meta" | "super" | "platform"
+            | "secondary" | "win" | "command" => has_modifier = true,
+            "shift" => {}
+            _ => has_key = true,
+        }
+    }
+    if !has_modifier {
+        return Err("key chord needs Ctrl, Alt, or the platform modifier");
+    }
+    if !has_key {
+        return Err("key chord has no key");
+    }
+    Ok(())
 }
 
 fn validate_menu(menu: &MenuContribution, plugin: &PluginId) -> Result<(), ContributionError> {
@@ -839,12 +892,36 @@ mod tests {
 
         let empty_title = CommandContribution {
             title: String::new(),
-            ..contribution
+            ..contribution.clone()
         };
         assert!(matches!(
             Contribution::Command(empty_title).validate(&plugin()),
             Err(ContributionError::EmptyTitle { .. })
         ));
+
+        for key in ["a", "enter", " ", "shift+a", "shift+1", "ctrl+", "a+b"] {
+            let unsafe_key = CommandContribution {
+                default_keys: vec![key.to_owned()],
+                ..contribution.clone()
+            };
+            assert!(
+                matches!(
+                    Contribution::Command(unsafe_key).validate(&plugin()),
+                    Err(ContributionError::InvalidDefaultKey { .. })
+                ),
+                "unsafe key accepted: {key:?}"
+            );
+        }
+        for key in ["ctrl+shift+l", "alt+space", "cmd+k", "ctrl+a"] {
+            let safe_key = CommandContribution {
+                default_keys: vec![key.to_owned()],
+                ..contribution.clone()
+            };
+            assert!(
+                Contribution::Command(safe_key).validate(&plugin()).is_ok(),
+                "safe key rejected: {key:?}"
+            );
+        }
     }
 
     #[test]

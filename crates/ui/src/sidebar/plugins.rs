@@ -20,7 +20,6 @@ pub(crate) type PluginCommand = Rc<dyn Fn(PluginId, CommandId, &mut Window, &mut
 
 /// One plugin-contributed sidebar section and its items.
 pub(crate) struct PluginSection {
-    pub plugin: PluginId,
     pub section: SidebarSection,
     pub items: Vec<(PluginId, SidebarItem)>,
 }
@@ -48,15 +47,11 @@ pub(super) fn plugin_group(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let PluginSection {
-        plugin,
-        section,
-        items,
-    } = section;
+    let PluginSection { section, items } = section;
     let mut rows = Vec::with_capacity(items.len());
-    for (_, item) in items {
+    for (item_plugin, item) in items {
         rows.push(plugin_item_row(
-            plugin.clone(),
+            item_plugin,
             item,
             on_plugin_command.clone(),
             window,
