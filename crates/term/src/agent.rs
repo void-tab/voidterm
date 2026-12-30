@@ -181,19 +181,10 @@ fn serve_loop(frames: Receiver<Frame>, mut writer: impl Write) -> io::Result<()>
                 match session.pty.events().try_recv() {
                     Ok(PtyEvent::Data(bytes)) => {
                         worked = true;
-                        let shell_foreground = session.pty.shell_in_foreground();
-                        if shell_foreground && session.marker_gate.is_idle() {
-                            write_frame(&mut writer, DATA, id, &bytes)?;
-                        } else {
-                            session.filtered.clear();
-                            session.marker_gate.filter(
-                                &bytes,
-                                shell_foreground,
-                                &mut session.filtered,
-                            );
-                            if !session.filtered.is_empty() {
-                                write_frame(&mut writer, DATA, id, &session.filtered)?;
-                            }
+                        session.filtered.clear();
+                        session.marker_gate.filter(&bytes, &mut session.filtered);
+                        if !session.filtered.is_empty() {
+                            write_frame(&mut writer, DATA, id, &session.filtered)?;
                         }
                     }
                     Ok(PtyEvent::Closed) => {
@@ -248,11 +239,12 @@ fn handle_frame(
             let size = vt::Size::new(cols, rows, 0, 0);
             match Pty::spawn_in(shell, cwd.as_deref(), size) {
                 Ok(pty) => {
+                    let marker_gate = MarkerGate::new(pty.marker_nonce().map(str::to_owned));
                     sessions.insert(
                         frame.id,
                         AgentSession {
                             pty,
-                            marker_gate: MarkerGate::default(),
+                            marker_gate,
                             filtered: Vec::new(),
                         },
                     );

@@ -240,6 +240,8 @@ pub(super) struct ContentState {
     pub(super) branches: HashMap<PathBuf, Option<String>>,
     /// Plugin views by pane prefix (`plugin.pane`).
     pub(super) plugin_views: HashMap<String, Entity<crate::plugin_view::PluginView>>,
+    /// Owning plugin of each plugin view, so teardown cannot remove another plugin's view.
+    pub(super) plugin_view_owners: HashMap<String, PluginId>,
     /// Terminal event subscriptions, kept alive for the life of the window.
     pub(super) terminal_events: Vec<Subscription>,
     /// The terminals this window has already subscribed to. Switching projects or
@@ -499,6 +501,9 @@ pub(super) struct PluginState {
     /// The normalized default-key chords each plugin command registered, keyed by
     /// command ID so removing the plugin can unreserve them.
     pub(super) key_chords: HashMap<CommandId, Vec<String>>,
+    /// Owning plugin of each plugin command, so one plugin cannot replace or remove
+    /// another plugin's command by sharing its id or dotted prefix.
+    pub(super) command_owners: HashMap<CommandId, PluginId>,
     /// Settings page views published by contributions, keyed by `(plugin, page id)`.
     pub(super) settings_views:
         std::collections::BTreeMap<(PluginId, String), Entity<crate::plugin_view::PluginView>>,

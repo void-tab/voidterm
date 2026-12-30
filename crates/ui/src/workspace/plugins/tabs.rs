@@ -140,6 +140,9 @@ impl Workspace {
             );
             if embedded { view.embedded() } else { view }
         });
+        self.content
+            .plugin_view_owners
+            .insert(prefix.clone(), plugin);
         self.content.plugin_views.insert(prefix, view.clone());
         view
     }

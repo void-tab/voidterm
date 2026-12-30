@@ -480,15 +480,25 @@ impl HostEvents for FakeEvents {
         Ok(id)
     }
 
-    fn unsubscribe(&self, _plugin: &PluginId, id: u64) {
-        self.subscriptions
-            .lock()
-            .expect("subscriptions")
-            .retain(|(entry, _, _)| *entry != id);
+    fn unsubscribe(&self, plugin: &PluginId, id: u64) -> Result<(), String> {
+        let mut subscriptions = self.subscriptions.lock().expect("subscriptions");
+        let Some(owner) = subscriptions
+            .iter()
+            .find(|(entry, _, _)| *entry == id)
+            .map(|(_, owner, _)| owner.clone())
+        else {
+            return Err("unknown subscription".to_owned());
+        };
+        if &owner != plugin {
+            return Err("the subscription belongs to another plugin".to_owned());
+        }
+        subscriptions.retain(|(entry, _, _)| *entry != id);
+        drop(subscriptions);
         self.notifiers
             .lock()
             .expect("notifiers")
             .retain(|(entry, _, _)| *entry != id);
+        Ok(())
     }
 }
 

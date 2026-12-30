@@ -67,6 +67,90 @@ fn figures(dir: &Path) -> Vec<String> {
 }
 
 #[test]
+fn hostile_capture_content_and_geometry_stay_escaped_and_bounded() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path().join("project");
+    fs::create_dir_all(&root).expect("project");
+    let data = root.join("voidterm");
+    fs::create_dir_all(data.join(".voidterm/snippets")).expect("snippets");
+    fs::write(data.join("voidterm.toml"), "[project]\n").expect("config");
+    fs::write(
+        data.join("note.md"),
+        "# Note\n\n```sh id=cap1\nx\n```\n\n```sh id=cap1\nx\n```\n",
+    )
+    .expect("note");
+    let header = b"# voidterm-capture mode=screen cols=80 rows=65535 cmd=%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E exit=0\n";
+    let mut payload = Vec::new();
+    payload.extend_from_slice(b"\x1b[2J\x1b[H```");
+    payload.extend_from_slice(b"\x1b[2;1H<img src=x onerror=alert(1)>");
+    payload.extend_from_slice(b"\x1b[3;1H# INJECTED-HEADING");
+    fs::write(
+        data.join(".voidterm/snippets/cap1"),
+        [header.as_slice(), payload.as_slice()].concat(),
+    )
+    .expect("capture");
+    let out = dir.path().join("report.md");
+    let (ok, stderr) = export(&root, &out, &[]);
+    assert!(ok, "{stderr}");
+    let report = fs::read_to_string(&out).expect("report");
+    assert!(!report.contains("<img"), "raw HTML leaked: {report}");
+    assert!(
+        !report.contains("\n# INJECTED-HEADING\n"),
+        "heading escaped its fence: {report}"
+    );
+    assert!(report.contains("&lt;img"), "{report}");
+    let figure = dir.path().join("export-assets/cap1.svg");
+    let size = fs::metadata(&figure).expect("figure").len();
+    assert!(
+        size < 5 * 1024 * 1024,
+        "hostile geometry made a {size}-byte figure"
+    );
+}
+
+#[test]
+fn symlinked_notes_captures_and_figures_cannot_escape_or_overwrite() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path().join("project");
+    fs::create_dir_all(&root).expect("project");
+    fixture(&root);
+    let outside = dir.path().join("outside-secret.txt");
+    fs::write(&outside, "OUTSIDE-CANARY\n").expect("outside secret");
+    // A symlinked note is not discovered as a note.
+    std::os::unix::fs::symlink(&outside, root.join("voidterm/leak.md")).expect("note symlink");
+    // A symlinked capture is rejected and stays plain text.
+    let snippet = root.join("voidterm/.voidterm/snippets/01J8Z6Q3M2X4C9V7B1N0R5T8YE");
+    std::os::unix::fs::symlink(&outside, &snippet).expect("capture symlink");
+    // A figure path symlink to a victim file is replaced, never followed.
+    let victim = dir.path().join("victim.txt");
+    fs::write(&victim, "VICTIM-ORIGINAL").expect("victim");
+    let assets = dir.path().join("export-assets");
+    fs::create_dir_all(&assets).expect("assets");
+    let figure = assets.join("01J8Z6Q3M2X4C9V7B1N0R5T8YD.svg");
+    std::os::unix::fs::symlink(&victim, &figure).expect("figure symlink");
+    let out = dir.path().join("report.md");
+
+    let (ok, stderr) = export(&root, &out, &[]);
+    assert!(ok, "{stderr}");
+    let report = fs::read_to_string(&out).expect("report");
+    assert!(
+        !report.contains("OUTSIDE-CANARY"),
+        "outside file content leaked into the report: {report}"
+    );
+    assert_eq!(
+        fs::read_to_string(&victim).expect("victim"),
+        "VICTIM-ORIGINAL",
+        "the export followed the figure symlink and overwrote the victim"
+    );
+    let meta = fs::symlink_metadata(&figure).expect("figure");
+    assert!(meta.file_type().is_file(), "the figure is still a symlink");
+    assert!(
+        fs::read_to_string(&figure)
+            .expect("figure")
+            .starts_with("<svg")
+    );
+}
+
+#[test]
 fn a_capture_becomes_a_figure_with_a_searchable_transcript() {
     let dir = tempfile::tempdir().expect("temp dir");
     let root = dir.path().join("project");

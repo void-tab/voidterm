@@ -251,6 +251,23 @@ fn listener_and_http_handles_are_plugin_scoped() {
         .expect("listener start");
     let listener = started["id"].as_u64().expect("listener id");
 
+    let owner_list = services
+        .listener(&owner, &json!({ "method": "listener/list", "params": {} }))
+        .expect("owner listener list");
+    assert_eq!(owner_list["listeners"].as_array().map(Vec::len), Some(1));
+    let intruder_list = services
+        .listener(
+            &intruder,
+            &json!({ "method": "listener/list", "params": {} }),
+        )
+        .expect("intruder listener list");
+    assert!(
+        intruder_list["listeners"]
+            .as_array()
+            .is_some_and(Vec::is_empty),
+        "intruder saw another plugin's listeners: {intruder_list}"
+    );
+
     let error = services
         .listener(
             &intruder,

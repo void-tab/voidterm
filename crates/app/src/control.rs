@@ -46,23 +46,33 @@ pub fn sessions(json: bool) -> ExitCode {
 
 /// Quote one argument for a POSIX shell so argv boundaries survive the line the window
 /// types into the terminal.
-fn shell_quote(argument: &str) -> String {
+///
+/// Terminal control characters are rejected: the interactive shell's line editor consumes
+/// them (Ctrl-U, ESC sequences, CR/LF) before shell parsing, which would let an argument
+/// escape its quoting and execute as a separate command.
+fn shell_quote(argument: &str) -> Result<String, String> {
+    if argument.chars().any(char::is_control) {
+        return Err("argument contains a terminal control character".to_owned());
+    }
     if !argument.is_empty()
         && argument
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || "_-./:@%+,=".contains(ch))
     {
-        return argument.to_owned();
+        return Ok(argument.to_owned());
     }
-    format!("'{}'", argument.replace('\'', "'\\''"))
+    Ok(format!("'{}'", argument.replace('\'', "'\\''")))
 }
 
 pub fn run(session: Option<&str>, command: &[String]) -> ExitCode {
-    let line = command
-        .iter()
-        .map(|argument| shell_quote(argument))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let mut quoted = Vec::with_capacity(command.len());
+    for argument in command {
+        match shell_quote(argument) {
+            Ok(argument) => quoted.push(argument),
+            Err(error) => return fail(error),
+        }
+    }
+    let line = quoted.join(" ");
     let mut params = json!({ "command": line });
     if let Some(session) = session
         && let Some(object) = params.as_object_mut()
@@ -126,10 +136,26 @@ mod tests {
 
     #[test]
     fn shell_quote_preserves_argument_boundaries() {
-        assert_eq!(shell_quote("ls"), "ls");
-        assert_eq!(shell_quote("a b"), "'a b'");
-        assert_eq!(shell_quote(""), "''");
-        assert_eq!(shell_quote("it's"), "'it'\\''s'");
-        assert_eq!(shell_quote("$HOME"), "'$HOME'");
+        assert_eq!(shell_quote("ls").as_deref(), Ok("ls"));
+        assert_eq!(shell_quote("a b").as_deref(), Ok("'a b'"));
+        assert_eq!(shell_quote("").as_deref(), Ok("''"));
+        assert_eq!(shell_quote("it's").as_deref(), Ok("'it'\\''s'"));
+        assert_eq!(shell_quote("$HOME").as_deref(), Ok("'$HOME'"));
+    }
+
+    #[test]
+    fn shell_quote_rejects_terminal_control_characters() {
+        for argument in [
+            "x\u{15}touch /tmp/pwned #",
+            "a\nb",
+            "a\rb",
+            "a\u{1b}[31m",
+            "\u{7f}",
+        ] {
+            assert!(
+                shell_quote(argument).is_err(),
+                "control character accepted in {argument:?}"
+            );
+        }
     }
 }

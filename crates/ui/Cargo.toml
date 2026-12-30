@@ -13,7 +13,7 @@ license.workspace = true
 profiling = ["gpui-kit/profiler", "gpui-kit/inspector"]
 
 [dependencies]
-auto = { path = "../auto", version = "0.10.0" }
+auto = { path = "../auto", version = "0.10.1" }
 fsutil.workspace = true
 gpui-kit.workspace = true
 gpui-kit-markdown-editor.workspace = true
@@ -28,6 +28,7 @@ ignore.workspace = true
 notify.workspace = true
 regex.workspace = true
 resvg.workspace = true
+rustix = { workspace = true, features = ["net"] }
 term.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

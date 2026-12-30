@@ -27,7 +27,7 @@ use crossbeam_channel::Sender;
 use serde_json::{Value, json};
 
 use plugin::{
-    Capabilities, CapabilityGrant, Contribution, PluginId,
+    Capabilities, Capability, CapabilityGrant, Contribution, PluginId,
     install::{self, Discovery, InstalledPlugin, PluginStateFile},
     protocol::{Id, Notification as RpcNotification, Request, RpcError},
 };
@@ -174,6 +174,22 @@ impl Host {
     /// Whether a plugin process is supervised (starting, ready, or stopping).
     pub fn is_running(&self, id: &PluginId) -> bool {
         lock(&self.inner.running).contains_key(id.as_str())
+    }
+
+    /// Whether `id` may use `capability`, checking the running instance's grant first
+    /// and otherwise the granted capabilities of the installed package.
+    pub fn allows(&self, id: &PluginId, capability: Capability) -> bool {
+        if let Some(running) = lock(&self.inner.running).get(id.as_str()) {
+            return running.capabilities.allows(capability);
+        }
+        self.inner
+            .discovery
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .plugins
+            .iter()
+            .find(|plugin| &plugin.id == id)
+            .is_some_and(|plugin| plugin.granted_capabilities().allows(capability))
     }
 
     /// Approve the current fingerprint of `plugin` and persist the state file.

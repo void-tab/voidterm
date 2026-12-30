@@ -208,7 +208,7 @@ fn validate_sha256(sha256: &str) -> Result<(), NetError> {
     Ok(())
 }
 
-fn validate_name(name: &str) -> Result<(), NetError> {
+pub fn validate_name(name: &str) -> Result<(), NetError> {
     if name.is_empty()
         || name == "."
         || name == ".."

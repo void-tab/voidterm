@@ -3,7 +3,6 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
-use std::path::PathBuf;
 
 use plugin::hash::hex_value;
 
@@ -87,7 +86,7 @@ fn serve_request(
     {
         return Err(Status::Forbidden);
     }
-    let file_path = resolve_path(state, &path)?;
+    let relative = resolve_relative(state, &path)?;
     if head {
         if state.exhausted() {
             return Err(Status::Gone);
@@ -95,7 +94,7 @@ fn serve_request(
     } else if !state.claim_download() {
         return Err(Status::Gone);
     }
-    let file = File::open(&file_path).map_err(|_| Status::NotFound)?;
+    let file = open_contained(state, &relative)?;
     let length = file
         .metadata()
         .ok()
@@ -218,7 +217,8 @@ fn percent_decode(input: &str) -> Result<Vec<u8>, ()> {
     Ok(out)
 }
 
-fn resolve_path(state: &ServerState, path: &str) -> Result<PathBuf, Status> {
+/// Validate the request path and turn it into a relative path below the route.
+fn resolve_relative(state: &ServerState, path: &str) -> Result<String, Status> {
     let relative = if state.route == "/" {
         path.trim_start_matches('/')
     } else if path == state.route {
@@ -228,10 +228,7 @@ fn resolve_path(state: &ServerState, path: &str) -> Result<PathBuf, Status> {
     } else {
         return Err(Status::NotFound);
     };
-    if relative.is_empty() {
-        return Err(Status::NotFound);
-    }
-    let mut candidate = state.root.clone();
+    let mut segments = Vec::new();
     for segment in relative.split('/') {
         if segment.is_empty() || segment == "." {
             continue;
@@ -239,17 +236,39 @@ fn resolve_path(state: &ServerState, path: &str) -> Result<PathBuf, Status> {
         if segment == ".." || segment.contains('\\') {
             return Err(Status::Forbidden);
         }
-        candidate.push(segment);
+        segments.push(segment);
     }
-    let canonical = candidate.canonicalize().map_err(|_| Status::NotFound)?;
-    if !canonical.starts_with(&state.root) {
-        return Err(Status::Forbidden);
+    if segments.is_empty() {
+        return Err(Status::NotFound);
     }
-    let metadata = std::fs::metadata(&canonical).map_err(|_| Status::NotFound)?;
+    Ok(segments.join("/"))
+}
+
+/// Open the file at `relative` beneath the served root without following any symlink or
+/// escaping the root descriptor. The descriptor returned is the exact object whose metadata
+/// and bytes are served, closing the canonicalize-then-open race.
+fn open_contained(state: &ServerState, relative: &str) -> Result<File, Status> {
+    use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
+    let fd = openat2(
+        &state.root_dir,
+        relative,
+        OFlags::RDONLY | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
+    )
+    .map_err(|error| {
+        if error == rustix::io::Errno::LOOP || error == rustix::io::Errno::XDEV {
+            Status::Forbidden
+        } else {
+            Status::NotFound
+        }
+    })?;
+    let file = File::from(fd);
+    let metadata = file.metadata().map_err(|_| Status::NotFound)?;
     if !metadata.is_file() {
         return Err(Status::NotFound);
     }
-    Ok(canonical)
+    Ok(file)
 }
 
 fn authorized(request: &Request, query: &str, expected: &str) -> bool {

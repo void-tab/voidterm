@@ -4,7 +4,7 @@ A GPU terminal emulator with some neat tricks. Built with the [GPUI Kit](https:/
 
 ## Status
 
-Beta (`0.10.0`). Linux is the supported host. Windows is an experimental target and doesn't build yet. Release packages are built and published from version tags; see [Releases](#releases). Plugins are a work in progress.
+Beta (`0.10.1`). Linux is the supported host. Windows is an experimental target and doesn't build yet. Release packages are built and published from version tags; see [Releases](#releases). Plugins are a work in progress.
 
 ## Motivation
 

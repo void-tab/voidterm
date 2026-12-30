@@ -276,6 +276,31 @@ pub fn discover_in(global: &Path, project: Option<&Path>, state: &PluginStateFil
             &mut problems,
         );
     }
+    // Plugin ids are command namespaces. Two ids where one is a dot-prefix of the
+    // other (for example `dev.acme` and `dev.acme.tool`) would let the shorter id claim
+    // commands inside the longer plugin's namespace. Reject the shorter prefix plugin so
+    // namespaces stay unambiguous.
+    let ids: Vec<String> = plugins.keys().cloned().collect();
+    let mut overlapping = Vec::new();
+    for id in &ids {
+        let prefix = format!("{id}.");
+        if ids
+            .iter()
+            .any(|other| other != id && other.starts_with(&prefix))
+        {
+            overlapping.push(id.clone());
+        }
+    }
+    for id in overlapping {
+        if let Some(plugin) = plugins.remove(&id) {
+            problems.push(DiscoveryProblem {
+                path: plugin.dir,
+                error: format!(
+                    "plugin id `{id}` overlaps another installed plugin's id; rename one of them"
+                ),
+            });
+        }
+    }
     Discovery {
         plugins: plugins.into_values().collect(),
         problems,
@@ -646,6 +671,34 @@ listeners = true
         assert_eq!(discovery.plugins.len(), 1);
         assert!(discovery.problems.is_empty());
         assert!(!discovery.plugins[0].is_approved());
+    }
+
+    #[test]
+    fn overlapping_dotted_plugin_ids_are_rejected() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let global = root.path().join("global");
+        let shorter = global.join("dev.example");
+        let longer = global.join("dev.example.tool");
+        for (dir, id) in [(&shorter, "dev.example"), (&longer, "dev.example.tool")] {
+            fs::create_dir_all(dir.join("bin")).expect("bin");
+            fs::write(
+                dir.join("plugin.toml"),
+                MANIFEST.replace("dev.example.hello", id),
+            )
+            .expect("manifest");
+            fs::write(dir.join("bin/hello"), b"#!/bin/sh\n").expect("entry");
+        }
+        let discovery = discover_in(&global, None, &PluginStateFile::default());
+        assert_eq!(discovery.plugins.len(), 1);
+        assert_eq!(discovery.plugins[0].id.as_str(), "dev.example.tool");
+        assert!(
+            discovery
+                .problems
+                .iter()
+                .any(|problem| problem.error.contains("overlaps")),
+            "the overlapping id was not reported: {:?}",
+            discovery.problems
+        );
     }
 
     #[test]

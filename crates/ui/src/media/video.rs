@@ -5,7 +5,7 @@
 //! uploaded as GPUI textures; the audio stream, when there is one, is played by the
 //! sibling audio module.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -322,7 +322,7 @@ pub(crate) fn export_frame(path: &Path, position: f64) -> Result<PathBuf, String
     let directory = path.parent().unwrap_or(Path::new("."));
     let stem = file_stem(path);
     let label = timestamp_label(position);
-    let output_path = unique_path(directory, &format!("{stem}-frame-{label}"), "png");
+    let output_path = reserve_output(directory, &format!("{stem}-frame-{label}"), "png")?;
     let output = Command::new("ffmpeg")
         .args([
             "-v",
@@ -355,7 +355,7 @@ pub(crate) fn export_clip(path: &Path, start: f64, end: f64) -> Result<PathBuf, 
     }
     let directory = path.parent().unwrap_or(Path::new("."));
     let stem = file_stem(path);
-    let output_path = unique_path(directory, &format!("{stem}-clip"), "mp4");
+    let output_path = reserve_output(directory, &format!("{stem}-clip"), "mp4")?;
     let mut command = Command::new("ffmpeg");
     command
         .args([
@@ -452,15 +452,30 @@ fn file_stem(path: &Path) -> String {
         .unwrap_or_else(|| "video".to_owned())
 }
 
-fn unique_path(directory: &Path, stem: &str, extension: &str) -> PathBuf {
-    let candidate = directory.join(format!("{stem}.{extension}"));
-    if !candidate.exists() {
-        return candidate;
-    }
-    for index in 2u32.. {
-        let candidate = directory.join(format!("{stem}-{index}.{extension}"));
-        if !candidate.exists() {
-            return candidate;
+/// Reserve an exclusive output path beside the source. `create_new` fails on any existing
+/// entry, including a dangling symlink, so a repository-committed symlink can never redirect
+/// ffmpeg's output.
+fn reserve_output(directory: &Path, stem: &str, extension: &str) -> Result<PathBuf, String> {
+    for index in 1u32.. {
+        let name = if index == 1 {
+            format!("{stem}.{extension}")
+        } else {
+            format!("{stem}-{index}.{extension}")
+        };
+        let candidate = directory.join(name);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                drop(file);
+                return Ok(candidate);
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(format!("Could not reserve the output file: {error}"));
+            }
         }
     }
     unreachable!("the counter is unbounded")
@@ -588,11 +603,22 @@ mod tests {
     #[test]
     fn exports_get_unique_names_beside_the_source() {
         let directory = tempfile::tempdir().expect("temp dir");
-        let first = unique_path(directory.path(), "clip-clip", "mp4");
+        let first = reserve_output(directory.path(), "clip-clip", "mp4").expect("first");
         assert_eq!(first.file_name().unwrap(), "clip-clip.mp4");
         fs::write(&first, b"taken").unwrap();
-        let second = unique_path(directory.path(), "clip-clip", "mp4");
+        let second = reserve_output(directory.path(), "clip-clip", "mp4").expect("second");
         assert_eq!(second.file_name().unwrap(), "clip-clip-2.mp4");
+
+        // A committed dangling symlink is skipped, never followed.
+        let outside = directory.path().join("outside.mp4");
+        std::os::unix::fs::symlink(&outside, directory.path().join("clip-clip-3.mp4"))
+            .expect("symlink");
+        let third = reserve_output(directory.path(), "clip-clip", "mp4").expect("third");
+        assert_eq!(third.file_name().unwrap(), "clip-clip-4.mp4");
+        assert!(
+            !outside.exists(),
+            "reserve_output followed a dangling symlink"
+        );
     }
 
     #[test]

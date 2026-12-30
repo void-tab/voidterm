@@ -25,10 +25,24 @@ impl Project {
         if !root.is_dir() {
             return Err(ProjectError::NotADirectory(root));
         }
+        if let Ok(meta) = fs::symlink_metadata(data_dir)
+            && meta.file_type().is_symlink()
+        {
+            return Err(ProjectError::Io(
+                data_dir.to_path_buf(),
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "project data directory is a symlink",
+                ),
+            ));
+        }
         let data_dir = match data_dir.canonicalize() {
             Ok(path) => path,
             Err(_) => data_dir.to_path_buf(),
         };
+        // A data directory nested inside the working tree is repository-controlled: its
+        // config, metadata and layout approvals are untrusted project content.
+        let data_inside_work = data_dir != root && data_dir.starts_with(&root);
 
         let config_path = data_dir.join(CONFIG_FILE);
         let config = match fs::read_to_string(&config_path) {
@@ -68,6 +82,12 @@ impl Project {
         }
 
         let mut startup = config.startup;
+        startup.env.retain(|key, _| !term::is_unsafe_env_key(key));
+        if data_inside_work {
+            // Never auto-run a command supplied by repository-controlled project data;
+            // the user can still open the layout or run commands explicitly.
+            startup.command = None;
+        }
         if let Some(cwd) = startup.cwd.take() {
             let cwd = crate::settings::expand_tilde(&cwd);
             startup.cwd = Some(if cwd.is_absolute() {
@@ -91,6 +111,10 @@ impl Project {
         };
         project.rescan()?;
         project.load_metadata()?;
+        if data_inside_work {
+            // Layout approvals stored beside repository data are repository-controlled too.
+            project.ui.trusted_layouts.clear();
+        }
         Ok(project)
     }
 
@@ -293,8 +317,26 @@ impl Project {
     }
 
     /// The Markdown of one space, as it is on disk.
+    ///
+    /// Only a regular file contained in the project data directory is read; a symlinked
+    /// note or one pointing outside is treated as empty.
     pub fn read_space(&self, space: &Space) -> String {
-        fs::read_to_string(&space.path).unwrap_or_default()
+        let root_ok = fs::symlink_metadata(&self.data_dir)
+            .map(|meta| meta.file_type().is_dir())
+            .unwrap_or(false);
+        let regular = fs::symlink_metadata(&space.path)
+            .map(|meta| meta.file_type().is_file())
+            .unwrap_or(false);
+        if !root_ok || !regular {
+            return String::new();
+        }
+        let (Ok(root), Ok(path)) = (self.data_dir.canonicalize(), space.path.canonicalize()) else {
+            return String::new();
+        };
+        if !path.starts_with(&root) {
+            return String::new();
+        }
+        fs::read_to_string(path).unwrap_or_default()
     }
 
     /// Create a space named `name` and return it.

@@ -11,6 +11,34 @@ use gpui_kit::{Entity, point, px, size};
 
 use super::{MIN_ROWS, Quickshell};
 
+#[test]
+fn write_input_reduces_a_multi_line_seed_to_one_printable_line() {
+    let mut cx = crate::test_support::headless_context();
+    let slot = Rc::new(std::cell::RefCell::new(None));
+    let _handle = cx
+        .open_window(size(px(420.0), px(WINDOW)), {
+            let slot = slot.clone();
+            move |_, cx| {
+                let view = cx.new(|cx| Quickshell::new_in("/bin/sh", Path::new("/tmp"), cx));
+                *slot.borrow_mut() = Some(view.clone());
+                view
+            }
+        })
+        .expect("window");
+    let view: Entity<Quickshell> = slot.borrow().clone().expect("view");
+    cx.run_until_parked();
+
+    view.update(&mut cx, |view, _| {
+        view.write_input("touch /tmp/vt-qs-pwned\necho done\r\x15\t");
+    });
+    let pending = view.read_with(&cx, |view, _| view.pending.clone());
+    assert_eq!(pending, "touch /tmp/vt-qs-pwned echo done   ");
+    assert!(
+        !pending.chars().any(char::is_control),
+        "a control character survived into the shell's input: {pending:?}"
+    );
+}
+
 /// The height of the test window, and the padding the pane's grid keeps.
 const WINDOW: f32 = 220.0;
 const PADDING: f32 = 16.0;

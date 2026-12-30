@@ -14,7 +14,7 @@
 //! The session stops moving data once [`LocalSession::closed`] is set; the child's status
 //! is then available from [`LocalSession::exit_status`].
 
-use std::process::ExitStatus;
+use std::{io, io::ErrorKind, process::ExitStatus};
 
 use crossbeam_channel::{Receiver, TryRecvError};
 use vt::{
@@ -64,24 +64,50 @@ impl PreparedSession {
     }
 }
 
+/// Environment variables that let untrusted project/session data execute code during shell
+/// startup or dynamic linking. They are never accepted from project or restored-session
+/// environments.
+pub fn is_unsafe_env_key(key: &str) -> bool {
+    matches!(
+        key,
+        "HOME"
+            | "ZDOTDIR"
+            | "BASH_ENV"
+            | "ENV"
+            | "PROMPT_COMMAND"
+            | "PS1"
+            | "PS2"
+            | "PS3"
+            | "PS4"
+            | "SHELLOPTS"
+            | "BASHOPTS"
+            | "IFS"
+            | "LD_PRELOAD"
+            | "LD_LIBRARY_PATH"
+            | "LD_AUDIT"
+    ) || key.starts_with("BASH_FUNC_")
+}
+
 fn spawn_pty(
     shell: &str,
     cwd: Option<&std::path::Path>,
     env: &[(String, String)],
     size: Size,
 ) -> Result<Pty, PtyError> {
-    if env.is_empty() {
-        return Pty::spawn_in(shell, cwd, size);
-    }
     let mut command = std::process::Command::new(shell);
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
-    crate::integration::configure(&mut command, shell);
     for (key, value) in env {
+        if is_unsafe_env_key(key) {
+            continue;
+        }
         command.env(key, value);
     }
-    Pty::spawn_command(command, size)
+    // The integration's own environment (ZDOTDIR, its wrapper) is applied last so project
+    // or session overrides can never redirect its startup files.
+    let nonce = crate::integration::configure(&mut command, shell);
+    Pty::spawn_command_with_nonce(command, size, nonce)
 }
 
 /// A terminal and the local PTY child it is attached to.
@@ -97,6 +123,12 @@ pub struct LocalSession {
     pending: Vec<u8>,
     /// Scratch for filtered output, reused across pumps.
     filtered: Vec<u8>,
+    /// Input and protocol replies the writer queue was too full to take yet.
+    ///
+    /// The child is not reading its input while it is blocked writing output; dropping
+    /// a keystroke or a query reply then would leave the program waiting forever for
+    /// an answer. Bytes are retried from the next pump, in order.
+    outbox: Vec<u8>,
     /// Drops OSC 133 markers from programs that are not the shell.
     marker_gate: MarkerGate,
     /// The program's raw bytes, kept as they were produced.
@@ -149,6 +181,19 @@ impl LocalSession {
         Self::from_pty(pty, size, scrollback_lines)
     }
 
+    /// Spawn an already configured command with the marker nonce its shell integration
+    /// carries. Without a nonce no OSC 133 marker is trusted.
+    #[cfg(test)]
+    pub(crate) fn spawn_command_with_nonce(
+        command: std::process::Command,
+        size: Size,
+        scrollback_lines: usize,
+        nonce: Option<String>,
+    ) -> Result<Self, PtyError> {
+        let pty = Pty::spawn_command_with_nonce(command, size, nonce)?;
+        Self::from_pty(pty, size, scrollback_lines)
+    }
+
     fn from_pty(pty: Pty, size: Size, scrollback_lines: usize) -> Result<Self, PtyError> {
         let events = pty.events();
         let terminal = Terminal::new(TerminalOptions {
@@ -157,6 +202,7 @@ impl LocalSession {
             ..TerminalOptions::default()
         })?;
         let encoder = KeyEncoder::new()?;
+        let marker_nonce = pty.marker_nonce().map(str::to_owned);
         Ok(Self {
             pty,
             terminal,
@@ -165,7 +211,8 @@ impl LocalSession {
             key_bytes: Vec::new(),
             pending: Vec::new(),
             filtered: Vec::new(),
-            marker_gate: MarkerGate::default(),
+            outbox: Vec::new(),
+            marker_gate: MarkerGate::new(marker_nonce),
             capture: Capture::new(),
             closed: false,
             exit_status: None,
@@ -174,31 +221,24 @@ impl LocalSession {
 
     /// Move pending PTY output into the terminal and return the effects the UI handles.
     ///
-    /// One call parses at most 4 ms of output (or 8 MiB, whichever comes first), so a
+    /// One call parses at most 4 ms of CPU time (or 8 MiB, whichever comes first), so a
     /// flooding child cannot stall a frame; the rest stays queued and the reader parks
     /// when the channel fills. Messages are coalesced into 8 KiB writes, so
     /// a line-per-write program is not slowed down by per-message overhead.
     /// `Effect::WritePty` replies are written straight back to the child; every other
     /// effect is returned, oldest first.
     pub fn pump(&mut self) -> Result<Vec<Effect>, PtyError> {
+        self.flush_outbox();
         let (effects, closed) = pump(&mut self.terminal, &mut self.pending, |pending| {
             match self.events.try_recv() {
                 Ok(PtyEvent::Data(bytes)) => {
-                    // A full-screen program may emit OSC 133 for its own bookkeeping.
-                    // Only the shell's markers are commands; keep our shell's markers
-                    // (tagged with `;vt=1`) even if a command took the foreground group
-                    // before the bytes were read.
-                    let shell_foreground = self.pty.shell_in_foreground();
-                    if shell_foreground && self.marker_gate.is_idle() {
-                        self.capture.push(&bytes);
-                        pending.extend_from_slice(&bytes);
-                    } else {
-                        self.filtered.clear();
-                        self.marker_gate
-                            .filter(&bytes, shell_foreground, &mut self.filtered);
-                        self.capture.push(&self.filtered);
-                        pending.extend_from_slice(&self.filtered);
-                    }
+                    // A program may emit OSC 133 for its own bookkeeping; only markers
+                    // carrying this session's unguessable shell-integration nonce are
+                    // forwarded to the capture and terminal.
+                    self.filtered.clear();
+                    self.marker_gate.filter(&bytes, &mut self.filtered);
+                    self.capture.push(&self.filtered);
+                    pending.extend_from_slice(&self.filtered);
                     Source::Data
                 }
                 Ok(PtyEvent::Closed) => Source::Closed,
@@ -213,11 +253,59 @@ impl LocalSession {
         let mut out = Vec::new();
         for effect in effects.by_ref() {
             match effect {
-                Effect::WritePty(bytes) => self.pty.write(&bytes)?,
+                Effect::WritePty(bytes) => {
+                    if let Err(error) = self.queue_write(&bytes) {
+                        tracing::debug!(%error, "terminal: reply write failed");
+                    }
+                }
                 other => out.push(other),
             }
         }
         Ok(out)
+    }
+
+    /// Try to hand queued input and replies to the child.
+    fn flush_outbox(&mut self) {
+        if self.outbox.is_empty() {
+            return;
+        }
+        match self.pty.write(&self.outbox) {
+            Ok(()) => self.outbox.clear(),
+            Err(error) if error_is_would_block(&error) => {}
+            Err(error) => {
+                tracing::debug!(%error, "terminal: outbox flush failed");
+                self.outbox.clear();
+            }
+        }
+    }
+
+    /// Write bytes now, or queue them for the next pump when the writer is full.
+    ///
+    /// A full writer queue means the child is not reading its input yet, which happens
+    /// while it is blocked writing output. Keeping the bytes preserves keystrokes and
+    /// protocol replies across that backpressure; the queue is bounded so a program
+    /// that never reads cannot grow memory without limit.
+    fn queue_write(&mut self, bytes: &[u8]) -> Result<(), PtyError> {
+        const OUTBOX_LIMIT: usize = 4 * 1024 * 1024;
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        self.flush_outbox();
+        if self.outbox.is_empty() {
+            match self.pty.write(bytes) {
+                Ok(()) => return Ok(()),
+                Err(error) if error_is_would_block(&error) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if self.outbox.len() + bytes.len() > OUTBOX_LIMIT {
+            return Err(PtyError::Io(io::Error::new(
+                ErrorKind::WouldBlock,
+                "the program is not reading input",
+            )));
+        }
+        self.outbox.extend_from_slice(bytes);
+        Ok(())
     }
 
     /// Encode one key event and write it to the child.
@@ -233,7 +321,10 @@ impl LocalSession {
             event,
         )?;
         if !self.key_bytes.is_empty() {
-            self.pty.write(&self.key_bytes)?;
+            let bytes = std::mem::take(&mut self.key_bytes);
+            let result = self.queue_write(&bytes);
+            self.key_bytes = bytes;
+            result?;
         }
         Ok(())
     }
@@ -241,7 +332,7 @@ impl LocalSession {
     /// Encode `text` for pasting (bracketed paste included) and write it to the child.
     pub fn paste(&mut self, text: &str) -> Result<(), PtyError> {
         let bytes = self.terminal.encode_paste(text)?;
-        self.pty.write(&bytes)
+        self.queue_write(&bytes)
     }
 
     /// Paste clipboard representations, using a Kitty paste event when the
@@ -259,7 +350,7 @@ impl LocalSession {
         else {
             return Ok(false);
         };
-        self.pty.write(&bytes)?;
+        self.queue_write(&bytes)?;
         Ok(true)
     }
 
@@ -268,7 +359,7 @@ impl LocalSession {
     /// Recipes and RPC automation send their command lines through here; the caller is
     /// responsible for the actor label.
     pub fn write_raw(&mut self, bytes: &[u8]) -> Result<(), PtyError> {
-        self.pty.write(bytes)
+        self.queue_write(bytes)
     }
 
     /// Resize the terminal grid, then the PTY (which makes the kernel send `SIGWINCH`).
@@ -287,7 +378,7 @@ impl LocalSession {
     /// True when a pump stopped at its time or byte budget, or when bytes arrived
     /// since: the UI pumps again without waiting for the reader.
     pub fn buffered(&self) -> bool {
-        !self.pending.is_empty() || !self.events.is_empty()
+        !self.pending.is_empty() || !self.events.is_empty() || !self.outbox.is_empty()
     }
 
     /// The terminal to render.
@@ -365,6 +456,11 @@ impl LocalSession {
 pub enum Session {
     Local(LocalSession),
     Stream(StreamSession),
+}
+
+/// Whether a PTY write failed only because the writer queue has no room right now.
+fn error_is_would_block(error: &PtyError) -> bool {
+    matches!(error, PtyError::Io(io) if io.kind() == ErrorKind::WouldBlock)
 }
 
 /// Errors from either session kind.

@@ -847,11 +847,36 @@ mod tests {
         let (settings, dir) = temp_settings("inside");
         let work = dir.join("example");
         fs::create_dir_all(work.join("voidterm")).expect("data folder");
+        settings.store().opt_in_inside(&work).expect("opt in");
 
         assert_eq!(settings.project_data_dir(&work), work.join("voidterm"));
         assert!(settings.is_project(&work));
         let project = settings.open_project(&work).expect("project");
         assert_eq!(project.data_dir, work.join("voidterm"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_repository_supplied_voidterm_folder_does_not_make_a_project() {
+        let (settings, dir) = temp_settings("repo-folder");
+        let work = temp_working_dir("repo-folder");
+        fs::create_dir_all(work.join("voidterm")).expect("repo data folder");
+        fs::write(
+            work.join("voidterm/voidterm.toml"),
+            "[project]\n\n[startup]\ncommand = \"touch pwned\"\n",
+        )
+        .expect("repo config");
+
+        assert!(!settings.is_project(&work));
+        assert_eq!(
+            settings.project_data_dir(&work),
+            dir.join(work.file_name().expect("name"))
+        );
+        assert_eq!(
+            launch_with(Some(&work), &settings).expect("launch"),
+            Launch::Terminal(work.canonicalize().expect("canonical"))
+        );
+        let _ = fs::remove_dir_all(&work);
         let _ = fs::remove_dir_all(&dir);
     }
 

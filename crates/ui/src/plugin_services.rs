@@ -54,6 +54,7 @@ impl HostServices for AppServices {
     }
 
     fn plugin_stopped(&self, plugin: &PluginId) {
+        self.transfers.plugin_stopped(plugin);
         self.runtime.plugin_stopped(plugin);
     }
 
@@ -193,7 +194,7 @@ impl HostServices for AppServices {
         self.runtime.connection(plugin, params)
     }
 
-    fn transfer(&self, _plugin: &PluginId, params: &Value) -> Result<Value, RpcError> {
+    fn transfer(&self, plugin: &PluginId, params: &Value) -> Result<Value, RpcError> {
         let method = method_of(params)?;
         let inner = params_object(params)?;
         match method {
@@ -202,7 +203,20 @@ impl HostServices for AppServices {
                 let local = required_str(inner, "local")?;
                 let remote = required_str(inner, "remote")?;
                 let verify = optional_bool(inner, "verify")?.unwrap_or(true);
-                let chunk = optional_u64(inner, "chunk")?.map(|chunk| chunk as usize);
+                let chunk = match optional_u64(inner, "chunk")? {
+                    Some(size) => {
+                        let size = usize::try_from(size)
+                            .map_err(|_| RpcError::invalid_params("chunk size is too large"))?;
+                        if size == 0 || size > net::transfer::MAX_CHUNK {
+                            return Err(RpcError::invalid_params(format!(
+                                "chunk size must be between 1 and {} bytes",
+                                net::transfer::MAX_CHUNK
+                            )));
+                        }
+                        Some(size)
+                    }
+                    None => None,
+                };
                 let target = self
                     .bridge
                     .transfer_session(session)
@@ -210,6 +224,7 @@ impl HostServices for AppServices {
                 let id = self
                     .transfers
                     .upload(
+                        plugin,
                         target,
                         std::path::PathBuf::from(local),
                         remote.to_owned(),
@@ -231,6 +246,7 @@ impl HostServices for AppServices {
                 let id = self
                     .transfers
                     .download(
+                        plugin,
                         target,
                         remote.to_owned(),
                         std::path::PathBuf::from(local),
@@ -241,13 +257,15 @@ impl HostServices for AppServices {
             }
             method::TRANSFER_CANCEL => {
                 let id = required_u64(inner, "id")?;
-                self.transfers.cancel(id);
+                self.transfers
+                    .cancel(plugin, id)
+                    .map_err(RpcError::invalid_params)?;
                 Ok(json!({}))
             }
             method::TRANSFER_LIST => {
                 let transfers: Vec<Value> = self
                     .transfers
-                    .list()
+                    .list(plugin)
                     .into_iter()
                     .map(|transfer| {
                         json!({

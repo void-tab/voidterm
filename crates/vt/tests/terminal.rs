@@ -302,6 +302,40 @@ fn kitty_clipboard_paste_event_lists_types_and_grants_the_follow_up_read() {
 }
 
 #[test]
+fn an_ungranted_clipboard_image_read_is_denied() {
+    let mut t = terminal(80, 24);
+    t.set_clipboard(&[
+        ClipboardContent {
+            mime: b"text/plain".to_vec(),
+            data: b"secret text".to_vec(),
+        },
+        ClipboardContent {
+            mime: b"image/png".to_vec(),
+            data: b"SECRET-IMAGE-BYTES".to_vec(),
+        },
+    ]);
+    // Ungranted read requesting image/png (base64 of "image/png").
+    t.write(b"\x1b]5522;type=read:id=i1;aW1hZ2UvcG5n\x1b\\");
+    let effects = t.take_effects();
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::ClipboardRead { .. })),
+        "ungranted image read was not denied: {effects:?}"
+    );
+    let reply: String = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::WritePty(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+            _ => None,
+        })
+        .collect();
+    assert!(reply.contains("status=EPERM"), "{reply:?}");
+    assert!(!reply.contains("status=DATA"), "{reply:?}");
+    assert!(!reply.contains("U0VDUkVU"), "image bytes leaked: {reply:?}");
+}
+
+#[test]
 fn a_text_paste_uses_the_text_representation_and_rejects_unsafe_input() {
     let t = terminal(80, 24);
     let contents = vec![

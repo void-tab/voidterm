@@ -582,10 +582,9 @@ pub(crate) unsafe extern "C" fn clipboard_write(
 /// Answer a clipboard read, or deny it.
 ///
 /// OSC 52 reads are refused, as before. A Kitty clipboard read is answered
-/// when the user's own paste granted it, when the program asks only for a
-/// MIME-type listing, or when it asks for a non-text representation (an
-/// image) the host staged; plain clipboard text is never handed to a program
-/// that asked on its own.
+/// only when the user's own paste granted it; an ungranted request is served
+/// only for an empty-MIME targets listing, matching the library contract that
+/// only listings are answered without prompting.
 pub(crate) unsafe extern "C" fn clipboard_read(
     _terminal: GhosttyTerminal,
     userdata: *mut c_void,
@@ -606,9 +605,11 @@ pub(crate) unsafe extern "C" fn clipboard_read(
     };
 
     let requested = unsafe { request_mimes(request) };
-    let wants_list = request.list;
-    let wants_image = requested.iter().any(|mime| !is_text_mime(mime));
-    let allowed = request.granted || wants_list || wants_image;
+    // A targets listing without specific MIME types is the one ungranted request the
+    // clipboard protocol answers; any request that names content types needs the user's
+    // paste grant.
+    let wants_targets = request.list && requested.is_empty();
+    let allowed = request.granted || wants_targets;
 
     if !allowed {
         with_sink(userdata, |sink| {
@@ -628,23 +629,25 @@ pub(crate) unsafe extern "C" fn clipboard_read(
             .iter()
             .map(|content| content.mime.clone())
             .collect();
-        // Only a grant from the user's own paste may hand back text; an
-        // ungranted request is served for its non-text (image) types alone.
-        let contents: Vec<ClipboardContent> = requested
-            .iter()
-            .filter(|mime| request.granted || !is_text_mime(mime))
-            .filter_map(|mime| {
-                clipboard
-                    .iter()
-                    .find(|content| {
-                        content.mime == *mime || (is_text_mime(&content.mime) && is_text_mime(mime))
-                    })
-                    .map(|content| ClipboardContent {
-                        mime: mime.clone(),
-                        data: content.data.clone(),
-                    })
-            })
-            .collect();
+        let contents: Vec<ClipboardContent> = if request.granted {
+            requested
+                .iter()
+                .filter_map(|mime| {
+                    clipboard
+                        .iter()
+                        .find(|content| {
+                            content.mime == *mime
+                                || (is_text_mime(&content.mime) && is_text_mime(mime))
+                        })
+                        .map(|content| ClipboardContent {
+                            mime: mime.clone(),
+                            data: content.data.clone(),
+                        })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         (contents, available)
     })
     .unwrap_or_default();

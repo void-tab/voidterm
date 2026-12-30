@@ -18,15 +18,22 @@
 //! prompts.
 
 use std::{
-    env, fs,
+    env, fs, io,
+    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
 };
 
+/// Placeholder replaced with the session's unguessable marker nonce in each script.
+const NONCE_PLACEHOLDER: &str = "__VOIDTERM_NONCE__";
+/// Environment variable carrying the same nonce so a shell or test can tag its markers.
+/// Printed untrusted terminal output cannot expand environment variables.
+pub const NONCE_ENV: &str = "VOIDTERM_MARKER_NONCE";
+
 /// The script that defines the bash integration.
 const BASH_SCRIPT: &str = r#"# voidterm shell integration for bash (OSC 133 semantic prompts).
 __voidterm_osc() {
-    printf '\033]133;%s;vt=1\007' "$1"
+    printf '\033]133;%s;vt=1;vtn=__VOIDTERM_NONCE__\007' "$1"
 }
 
 __voidterm_cwd() {
@@ -65,17 +72,17 @@ case "$(declare -p PROMPT_COMMAND 2>/dev/null)" in
         PROMPT_COMMAND="__voidterm_prompt_command${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
         ;;
 esac
-PS1="${PS1-}\[\e]133;B;vt=1\a\]"
+PS1="${PS1-}\[\e]133;B;vt=1;vtn=__VOIDTERM_NONCE__\a\]"
 trap '__voidterm_debug' DEBUG
 "#;
 
 /// The script that defines the zsh integration.
 const ZSH_SCRIPT: &str = r#"# voidterm shell integration for zsh (OSC 133 semantic prompts).
 __voidterm_osc() {
-    printf '\033]133;%s;vt=1\007' "$1"
+    printf '\033]133;%s;vt=1;vtn=__VOIDTERM_NONCE__\007' "$1"
 }
 
-__voidterm_prompt_suffix=$'%{\e]133;B;vt=1\a%}'
+__voidterm_prompt_suffix=$'%{\e]133;B;vt=1;vtn=__VOIDTERM_NONCE__\a%}'
 
 __voidterm_preexec() {
     local __voidterm_command="${1-}"
@@ -111,7 +118,7 @@ PROMPT="${PROMPT-}${__voidterm_prompt_suffix}"
 /// The script that defines the fish integration.
 const FISH_SCRIPT: &str = r#"# voidterm shell integration for fish (OSC 133 semantic prompts).
 function __voidterm_osc
-    printf '\033]133;%s;vt=1\007' $argv[1]
+    printf '\033]133;%s;vt=1;vtn=__VOIDTERM_NONCE__\007' $argv[1]
 end
 
 function __voidterm_preexec --on-event fish_preexec
@@ -159,51 +166,137 @@ fn shell_kind(shell: &str) -> Option<ShellKind> {
 
 /// Add the integration arguments and environment to a local shell spawn.
 ///
-/// Does nothing for a shell it has no integration for, or when the runtime directory
-/// cannot be written.
-pub(crate) fn configure(command: &mut Command, shell: &str) {
-    let Some(root) = runtime_root() else {
-        return;
-    };
-    configure_into(command, shell, &root);
+/// Returns the per-session nonce the marker gate must require, or `None` when no
+/// randomness is available. The nonce is embedded in the integration scripts and
+/// exported as [`NONCE_ENV`] so the shell can tag every marker it emits; a foreground
+/// program or printed file cannot guess it.
+pub(crate) fn configure(command: &mut Command, shell: &str) -> Option<String> {
+    let nonce = session_nonce()?;
+    command.env(NONCE_ENV, &nonce);
+    if let Some(root) = runtime_root() {
+        configure_into_with_nonce(command, shell, &root, &nonce);
+    }
+    Some(nonce)
 }
 
 /// The directory the integration files live in.
+///
+/// Only the per-user private runtime directory is used. When `XDG_RUNTIME_DIR` is missing
+/// or not a private owner-only directory, shell integration is skipped rather than falling
+/// back to a predictable `/tmp` path a local attacker could pre-create.
 fn runtime_root() -> Option<PathBuf> {
-    let root = match env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_dir())
-    {
-        Some(dir) => dir.join("voidterm").join("shell-integration"),
-        None => env::temp_dir().join(format!("voidterm-shell-{}", std::process::id())),
+    let base = env::var_os("XDG_RUNTIME_DIR")?;
+    let base = PathBuf::from(base);
+    if !is_private_owned_dir(&base) {
+        return None;
+    }
+    let dir = base.join("voidterm");
+    if !ensure_private_dir(&dir) {
+        return None;
+    }
+    let root = dir.join("shell-integration");
+    ensure_private_dir(&root).then_some(root)
+}
+
+/// Whether `path` is a real directory owned by this user with no group/other permissions.
+fn is_private_owned_dir(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
     };
-    Some(root)
+    if !meta.file_type().is_dir() || meta.uid() != effective_uid() {
+        return false;
+    }
+    meta.permissions().mode() & 0o077 == 0
+}
+
+#[allow(unsafe_code)]
+fn effective_uid() -> u32 {
+    // SAFETY: `geteuid` has no preconditions and fails nowhere.
+    unsafe { libc::geteuid() }
+}
+
+/// Create `dir` with owner-only permissions, or accept an existing real directory that is
+/// owned by this user, tightening it to 0700. Refuses symlinks and other-owner files.
+fn ensure_private_dir(dir: &Path) -> bool {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if !meta.file_type().is_dir() || meta.uid() != effective_uid() {
+                return false;
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let mut builder = fs::DirBuilder::new();
+            builder.mode(0o700);
+            if let Err(error) = builder.create(dir)
+                && error.kind() != io::ErrorKind::AlreadyExists
+            {
+                return false;
+            }
+            let Ok(meta) = fs::symlink_metadata(dir) else {
+                return false;
+            };
+            if !meta.file_type().is_dir() || meta.uid() != effective_uid() {
+                return false;
+            }
+        }
+        Err(_) => return false,
+    }
+    if fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).is_err() {
+        return false;
+    }
+    is_private_owned_dir(dir)
+}
+
+/// A fresh unguessable nonce for one session, read from the kernel CSPRNG.
+fn session_nonce() -> Option<String> {
+    use std::io::Read as _;
+    let mut bytes = [0u8; 16];
+    fs::File::open("/dev/urandom")
+        .ok()?
+        .read_exact(&mut bytes)
+        .ok()?;
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut nonce = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        nonce.push(HEX[(byte >> 4) as usize] as char);
+        nonce.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    Some(nonce)
 }
 
 /// Configure `command` using integration files rooted at `root`.
-fn configure_into(command: &mut Command, shell: &str, root: &Path) {
+#[cfg(test)]
+fn configure_into(command: &mut Command, shell: &str, root: &Path) -> Option<String> {
+    let nonce = session_nonce()?;
+    configure_into_with_nonce(command, shell, root, &nonce).then_some(nonce)
+}
+
+/// Configure `command` with the session's nonce; returns whether the shell is supported
+/// and its files are in place.
+fn configure_into_with_nonce(command: &mut Command, shell: &str, root: &Path, nonce: &str) -> bool {
     let Some(kind) = shell_kind(shell) else {
-        return;
+        return false;
     };
-    if fs::create_dir_all(root).is_err() {
-        return;
+    if !ensure_private_dir(root) {
+        return false;
     }
     let source = match kind {
-        ShellKind::Bash => BASH_SCRIPT,
-        ShellKind::Zsh => ZSH_SCRIPT,
-        ShellKind::Fish => FISH_SCRIPT,
+        ShellKind::Bash => BASH_SCRIPT.replace(NONCE_PLACEHOLDER, nonce),
+        ShellKind::Zsh => ZSH_SCRIPT.replace(NONCE_PLACEHOLDER, nonce),
+        ShellKind::Fish => FISH_SCRIPT.replace(NONCE_PLACEHOLDER, nonce),
     };
-    let script = root.join(match kind {
-        ShellKind::Bash => "voidterm.bash",
-        ShellKind::Zsh => "voidterm.zsh",
-        ShellKind::Fish => "voidterm.fish",
-    });
-    if !write_if_changed(&script, source) {
-        return;
+    let script_name = match kind {
+        ShellKind::Bash => format!("voidterm-{nonce}.bash"),
+        ShellKind::Zsh => format!("voidterm-{nonce}.zsh"),
+        ShellKind::Fish => format!("voidterm-{nonce}.fish"),
+    };
+    let script = root.join(script_name);
+    if !write_if_changed(&script, &source) {
+        return false;
     }
     match kind {
         ShellKind::Bash => {
-            let rc = root.join("bash.rc");
+            let rc = root.join(format!("bash-{nonce}.rc"));
             let quoted = quote(&script);
             let wrapper = format!(
                 "# voidterm shell integration for bash.\n\
@@ -211,14 +304,14 @@ fn configure_into(command: &mut Command, shell: &str, root: &Path) {
                  if [ -f {quoted} ]; then . {quoted}; fi\n"
             );
             if !write_if_changed(&rc, &wrapper) {
-                return;
+                return false;
             }
             command.arg("--rcfile").arg(&rc);
         }
         ShellKind::Zsh => {
-            let zdotdir = root.join("zdotdir");
-            if fs::create_dir_all(&zdotdir).is_err() {
-                return;
+            let zdotdir = root.join(format!("zdotdir-{nonce}"));
+            if !ensure_private_dir(&zdotdir) {
+                return false;
             }
             let env_file = zdotdir.join(".zshenv");
             let rc_file = zdotdir.join(".zshrc");
@@ -254,7 +347,7 @@ fn configure_into(command: &mut Command, shell: &str, root: &Path) {
                  if [ -f {quoted_script} ]; then . {quoted_script}; fi\n"
             );
             if !write_if_changed(&env_file, &env_text) || !write_if_changed(&rc_file, &rc_text) {
-                return;
+                return false;
             }
             if let Some(original) = env::var_os("ZDOTDIR") {
                 command.env("VOIDTERM_ZDOTDIR", original);
@@ -269,6 +362,7 @@ fn configure_into(command: &mut Command, shell: &str, root: &Path) {
                 .arg(format!("source {}", fish_quote(&script)));
         }
     }
+    true
 }
 
 /// Write `text` to `path` when it differs; returns whether the file is in place.
@@ -276,7 +370,12 @@ fn write_if_changed(path: &Path, text: &str) -> bool {
     if fs::read_to_string(path).is_ok_and(|current| current == text) {
         return true;
     }
-    fsutil::write_atomic(path, text.as_bytes(), &fsutil::AtomicOptions::new()).is_ok()
+    fsutil::write_atomic(
+        path,
+        text.as_bytes(),
+        &fsutil::AtomicOptions::new().private_file(),
+    )
+    .is_ok()
 }
 
 /// Quote a path for a POSIX shell's single-quoted string.
@@ -312,7 +411,7 @@ mod tests {
     fn bash_gets_a_wrapper_rcfile_and_keeps_user_config() {
         let root = test_root("bash-config");
         let mut command = Command::new("/bin/bash");
-        configure_into(&mut command, "/bin/bash", &root);
+        let nonce = configure_into(&mut command, "/bin/bash", &root).expect("nonce");
         let args: Vec<_> = command
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
@@ -329,9 +428,11 @@ mod tests {
             text.contains("voidterm"),
             "the wrapper does not load the integration: {text}"
         );
-        let script = fs::read_to_string(root.join("voidterm.bash")).expect("script");
+        let script =
+            fs::read_to_string(root.join(format!("voidterm-{nonce}.bash"))).expect("script");
         assert!(script.contains("133;B"));
         assert!(script.contains("C;cmdline="));
+        assert!(script.contains(&nonce), "script carries the marker nonce");
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -339,7 +440,7 @@ mod tests {
     fn zsh_gets_a_wrapper_zdotdir_and_round_trips_an_existing_one() {
         let root = test_root("zsh-config");
         let mut command = Command::new("/bin/zsh");
-        configure_into(&mut command, "/usr/bin/zsh", &root);
+        let nonce = configure_into(&mut command, "/usr/bin/zsh", &root).expect("nonce");
         let zdotdir = command
             .get_envs()
             .find(|(key, _)| *key == "ZDOTDIR")
@@ -353,8 +454,10 @@ mod tests {
         assert!(env_file.contains(".zshenv"), "{env_file}");
         assert!(rc_file.contains(".zshrc"), "{rc_file}");
         assert!(rc_file.contains("voidterm"), "{rc_file}");
-        let script = fs::read_to_string(root.join("voidterm.zsh")).expect("script");
+        let script =
+            fs::read_to_string(root.join(format!("voidterm-{nonce}.zsh"))).expect("script");
         assert!(script.contains("C;cmdline="));
+        assert!(script.contains(&nonce), "script carries the marker nonce");
         assert!(script.contains("add-zsh-hook preexec"));
         let _ = fs::remove_dir_all(&root);
     }
@@ -363,7 +466,7 @@ mod tests {
     fn fish_loads_the_integration_after_config() {
         let root = test_root("fish-config");
         let mut command = Command::new("/usr/bin/fish");
-        configure_into(&mut command, "fish", &root);
+        let nonce = configure_into(&mut command, "fish", &root).expect("nonce");
         let args: Vec<_> = command
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
@@ -372,8 +475,10 @@ mod tests {
         let init = args.get(1).expect("init command");
         assert!(init.starts_with("source '"), "{init}");
         assert!(init.contains("voidterm"), "{init}");
-        let script = fs::read_to_string(root.join("voidterm.fish")).expect("script");
+        let script =
+            fs::read_to_string(root.join(format!("voidterm-{nonce}.fish"))).expect("script");
         assert!(script.contains("fish_preexec"));
+        assert!(script.contains(&nonce), "script carries the marker nonce");
         assert!(script.contains("__voidterm_osc B"));
         let _ = fs::remove_dir_all(&root);
     }
@@ -394,7 +499,7 @@ mod tests {
         // zsh's new-user installer takes over an interactive shell with no .zshrc.
         let _ = fs::write(home.join(".zshrc"), "# voidterm test\n");
         let mut command = Command::new(&program);
-        configure_into(&mut command, &program, &root);
+        let nonce = configure_into(&mut command, &program, &root).expect("nonce");
         command.env("HOME", &home);
         command.env("XDG_CONFIG_HOME", home.join(".config"));
         command.env("XDG_DATA_HOME", home.join(".local/share"));
@@ -403,7 +508,9 @@ mod tests {
             command.env_remove("VOIDTERM_ZDOTDIR");
         }
         let size = vt::Size::new(80, 24, 0, 0);
-        let mut session = crate::LocalSession::spawn_command(command, size, 1_000).ok()?;
+        let mut session =
+            crate::LocalSession::spawn_command_with_nonce(command, size, 1_000, Some(nonce))
+                .ok()?;
 
         // Wait for the first prompt's input-start marker (OSC 133 B).
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -503,7 +610,7 @@ mod tests {
     fn an_unknown_shell_is_left_alone() {
         let root = test_root("unknown-shell");
         let mut command = Command::new("/bin/sh");
-        configure_into(&mut command, "/bin/sh", &root);
+        assert!(configure_into(&mut command, "/bin/sh", &root).is_none());
         assert_eq!(command.get_args().count(), 0);
         assert_eq!(command.get_envs().count(), 0);
     }

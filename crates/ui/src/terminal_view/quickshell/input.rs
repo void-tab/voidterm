@@ -4,14 +4,25 @@ use super::*;
 
 impl Quickshell {
     /// Write text into the shell's input line, without running it.
+    ///
+    /// The text is reduced to a single printable line: CR/LF and every other control
+    /// character are replaced with spaces. A Markdown block or expanded project variable
+    /// therefore cannot submit a command (or steer the line editor) when the shell is seeded.
     pub(crate) fn write_input(&mut self, text: &str) {
+        let text: String = text
+            .chars()
+            .map(|ch| if ch.is_control() { ' ' } else { ch })
+            .collect();
+        if text.is_empty() {
+            return;
+        }
         if let Err(error) = self.session.write_raw(text.as_bytes()) {
             tracing::error!(%error, "quickshell: could not write the command");
             return;
         }
         // The shell echoes what it reads: the text is part of the prompt that
         // follows it.
-        self.pending.push_str(text);
+        self.pending.push_str(&text);
     }
 
     /// The user scrolled the shell's history.

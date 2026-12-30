@@ -73,7 +73,7 @@ pub(crate) fn socket_path() -> PathBuf {
         .map(PathBuf::from)
         .filter(|dir| dir.is_dir())
         .unwrap_or_else(data_dir);
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = plugin::install::private_dir(&dir);
     dir.join("voidterm.sock")
 }
 

@@ -122,24 +122,29 @@ fn claim_at(path: &Path) -> Option<UnboundedReceiver<InstanceMessage>> {
     Some(receiver)
 }
 
-/// Bind the socket, clearing the file a crashed app left behind.
+/// Bind the socket under a private umask so it is never group/other-writable, even
+/// briefly between bind and chmod.
 fn bind(path: &Path) -> std::io::Result<UnixListener> {
-    let listener = match UnixListener::bind(path) {
-        Ok(listener) => listener,
-        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
-            // A live app accepts a connection even before its thread reads the request; one
-            // that does not is gone, and its file only stands in the way.
-            if UnixStream::connect(path).is_ok() {
-                return Err(error);
+    let previous = rustix::process::umask(rustix::fs::Mode::from_bits_retain(0o077));
+    let result = (|| {
+        let listener = match UnixListener::bind(path) {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                // A live app accepts a connection even before its thread reads the request;
+                // one that does not is gone, and its file only stands in the way.
+                if UnixStream::connect(path).is_ok() {
+                    return Err(error);
+                }
+                let _ = fs::remove_file(path);
+                UnixListener::bind(path)?
             }
-            let _ = fs::remove_file(path);
-            UnixListener::bind(path)?
-        }
-        Err(error) => return Err(error),
-    };
-    // The window's shells are the user's: another user cannot ask for one.
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-    Ok(listener)
+            Err(error) => return Err(error),
+        };
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        Ok(listener)
+    })();
+    rustix::process::umask(previous);
+    result
 }
 
 /// Greet a client, read its request, and either forward a launch or answer control.
@@ -147,6 +152,16 @@ fn handle_connection(
     mut stream: UnixStream,
     sender: &mpsc::UnboundedSender<InstanceMessage>,
 ) -> std::io::Result<()> {
+    // Only the same user may drive this app's windows and terminals.
+    let same_user = rustix::net::sockopt::socket_peercred(&stream)
+        .map(|cred| cred.uid == rustix::process::geteuid())
+        .unwrap_or(false);
+    if !same_user {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "control socket peer is another user",
+        ));
+    }
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.write_all(HELLO.as_bytes())?;
     stream.write_all(b"\n")?;

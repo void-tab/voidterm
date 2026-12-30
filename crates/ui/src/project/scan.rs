@@ -58,7 +58,12 @@ fn scan_dir(root: &Path, ignore: &[String]) -> io::Result<Vec<(String, PathBuf)>
     for entry in entries {
         let entry = entry?;
         let path = entry.path();
-        if !path.is_file() || path.extension().and_then(|ext| ext.to_str()) != Some("md") {
+        // A symlinked note is repository data pointing elsewhere: never read it as a note.
+        let is_regular = entry
+            .file_type()
+            .map(|kind| kind.is_file())
+            .unwrap_or(false);
+        if !is_regular || path.extension().and_then(|ext| ext.to_str()) != Some("md") {
             continue;
         }
         let file_name = path

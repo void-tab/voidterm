@@ -12,6 +12,7 @@
 
 use std::{
     borrow::Borrow,
+    fs::File,
     io,
     net::{SocketAddr, TcpListener, TcpStream},
     path::PathBuf,
@@ -99,6 +100,7 @@ impl FileServer {
                 root.display()
             )));
         }
+        let root_dir = File::open(&root)?;
         let route = normalize_route(&config.route)?;
         let deadline = config.ttl.map(|ttl| Instant::now() + ttl);
         let listener = TcpListener::bind(config.bind)?;
@@ -110,7 +112,7 @@ impl FileServer {
             format!("http://{address}{route}/")
         };
         let state = Arc::new(ServerState {
-            root,
+            root_dir,
             route,
             token: config.token.clone(),
             deadline,
@@ -142,7 +144,8 @@ impl FileServer {
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 struct ServerState {
-    root: PathBuf,
+    /// Descriptor of the served root; every request opens through it with `openat2`.
+    root_dir: File,
     route: String,
     token: Option<String>,
     deadline: Option<Instant>,

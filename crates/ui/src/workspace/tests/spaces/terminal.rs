@@ -341,11 +341,12 @@ fn a_command_finished_while_the_document_has_focus_marks_its_space() {
     fs::write(
         &script,
         "#!/bin/sh\n\
-         printf '\\033]133;A\\007'\n\
-         printf '\\033]133;C\\007'\n\
+         n=\"$VOIDTERM_MARKER_NONCE\"\n\
+         printf '\\033]133;A;vtn=%s\\007' \"$n\"\n\
+         printf '\\033]133;C;vtn=%s\\007' \"$n\"\n\
          printf 'oops\\n'\n\
-         printf '\\033]133;D;3\\007'\n\
-         sleep 5\n",
+         printf '\\033]133;D;3;vtn=%s\\007' \"$n\"\n\
+         exec sleep 60\n",
     )
     .expect("fake shell");
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("executable");

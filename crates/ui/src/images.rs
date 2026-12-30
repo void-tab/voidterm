@@ -6,7 +6,14 @@
 //! directory, and a ULID in the name keeps two captures with the same title
 //! apart.
 
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+/// Largest local image file the note renderer or clipboard helper will read.
+const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 
 use gpui_kit::{ClipboardItem, Image, ImageFormat, ImageSource};
 
@@ -78,14 +85,46 @@ fn sanitize(value: &str, space: char) -> String {
     }
 }
 
+/// Read a regular image file contained in `root`, with a size cap.
+fn safe_image(root: &Path, candidate: &Path) -> Option<(ImageFormat, Vec<u8>)> {
+    let format = image_format_for_path(candidate)?;
+    let root_meta = fs::symlink_metadata(root).ok()?;
+    if !root_meta.file_type().is_dir() {
+        return None;
+    }
+    let root_canon = fs::canonicalize(root).ok()?;
+    let meta = fs::symlink_metadata(candidate).ok()?;
+    if !meta.file_type().is_file() || meta.len() > MAX_IMAGE_BYTES {
+        return None;
+    }
+    let canonical = fs::canonicalize(candidate).ok()?;
+    if !canonical.starts_with(&root_canon) {
+        return None;
+    }
+    let bytes = fs::read(canonical).ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    Some((format, bytes))
+}
+
 /// The image source for a note-relative URI. Absolute paths, data URLs and
 /// scheme URLs pass through; `assets/photo.png` resolves against the project
-/// root, not the process working directory.
+/// root, not the process working directory. Relative destinations that escape
+/// the root, name symlinks or non-regular files, or exceed the size cap are
+/// rejected and load nothing.
 pub(crate) fn resolve(root: &Path, uri: &str) -> ImageSource {
     if uri.starts_with("data:") || uri.contains("://") || Path::new(uri).is_absolute() {
         ImageSource::from(uri.to_string())
     } else {
-        ImageSource::from(root.join(uri))
+        let candidate = root.join(uri);
+        match safe_image(root, &candidate) {
+            Some((format, bytes)) => {
+                let id = gpui_kit::hash(&bytes);
+                ImageSource::Image(Arc::new(Image { format, bytes, id }))
+            }
+            None => ImageSource::from(PathBuf::new()),
+        }
     }
 }
 
@@ -102,11 +141,7 @@ pub(crate) fn clipboard_item(root: &Path, uri: &str) -> Option<ClipboardItem> {
     } else {
         root.join(uri)
     };
-    let format = image_format_for_path(&path)?;
-    let bytes = fs::read(&path).ok()?;
-    if bytes.is_empty() {
-        return None;
-    }
+    let (format, bytes) = safe_image(root, &path)?;
     let id = gpui_kit::hash(&bytes);
     Some(ClipboardItem::new_image(&Image { format, bytes, id }))
 }
@@ -169,6 +204,27 @@ mod tests {
         assert_eq!(image.bytes, b"png bytes");
         assert!(clipboard_item(&root, "https://example.test/a.png").is_none());
         assert!(clipboard_item(&root, "assets/missing.png").is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn traversal_symlinks_and_oversized_images_are_rejected() {
+        let root = temp_root("containment");
+        let outside = root.parent().expect("parent").join(format!(
+            "voidterm-images-outside-{}.png",
+            std::process::id()
+        ));
+        fs::write(&outside, b"outside image bytes").expect("outside image");
+        let link = root.join("assets/link.png");
+        fs::create_dir_all(link.parent().unwrap()).expect("assets");
+        std::os::unix::fs::symlink(&outside, &link).expect("symlink");
+        assert!(clipboard_item(&root, "assets/link.png").is_none());
+        assert!(clipboard_item(&root, "../outside.png").is_none());
+        let huge = root.join("assets/huge.png");
+        let file = fs::File::create(&huge).expect("huge");
+        file.set_len(MAX_IMAGE_BYTES + 1).expect("sparse file");
+        assert!(clipboard_item(&root, "assets/huge.png").is_none());
+        let _ = fs::remove_file(&outside);
         let _ = fs::remove_dir_all(&root);
     }
 
