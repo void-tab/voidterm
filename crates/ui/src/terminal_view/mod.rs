@@ -33,7 +33,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::ssh::RemoteHost;
+use crate::ssh::Remote;
 use crate::theme;
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::*;
@@ -181,7 +181,7 @@ pub struct TerminalView {
     session: Session,
     /// Set for a tab running an SSH client: the tab is titled after the host, and the
     /// remote cwd never drives a local path space.
-    remote: Option<RemoteHost>,
+    remote: Option<Remote>,
     /// Set for an accepted socket connection: no local cwd, no process polling.
     reverse: bool,
     /// The directory the shell started in, for a relative path in the output when the

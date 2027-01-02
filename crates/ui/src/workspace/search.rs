@@ -2,6 +2,7 @@
 //! an ignore-aware walk otherwise.
 
 use super::*;
+use crate::file_service;
 
 use gpui_kit::component::Icon;
 use gpui_kit::component::input::{MoveDown, MoveUp};
@@ -19,19 +20,12 @@ const SEARCH_ROWS: usize = 10;
 /// The height of one result row.
 const SEARCH_ROW_HEIGHT: f32 = 30.0;
 /// The most results a search returns.
-const SEARCH_LIMIT: usize = 200;
+const SEARCH_LIMIT: usize = workspace_fs::SEARCH_LIMIT;
 /// How long the query must rest before spawning a search process, so typing a word
 /// starts one search instead of one per keystroke.
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(120);
 
-/// One match in the workspace.
-#[derive(Clone, Debug)]
-pub(super) struct SearchHit {
-    pub(super) path: PathBuf,
-    pub(super) line: u32,
-    pub(super) column: u32,
-    pub(super) text: String,
-}
+pub(super) use workspace_fs::SearchHit;
 
 /// The workspace search prompt.
 pub(super) struct SearchPrompt {
@@ -89,6 +83,12 @@ impl Workspace {
         };
         let query = prompt.input.read(cx).value().trim().to_owned();
         let root = prompt.root.clone();
+        let remote = self
+            .remote_project_context()
+            .and_then(|(_, remote_root, host)| {
+                let (remote_id, rpc, _) = self.remote_project_rpc(cx)?;
+                Some((remote_id, remote_root, host, rpc))
+            });
         self.documents.search_request += 1;
         let request = self.documents.search_request;
         if query.is_empty() {
@@ -120,7 +120,28 @@ impl Workspace {
             }
             let outcome = cx
                 .background_executor()
-                .spawn(async move { search_workspace(&root, &query) })
+                .spawn(async move {
+                    if let Some((remote_id, remote_root, _host, rpc)) = remote {
+                        let outcome = rpc
+                            .search(&remote_root, &query, SEARCH_LIMIT as u32)
+                            .map_err(|error| error.to_string())?;
+                        let mut hits = Vec::with_capacity(outcome.hits.len());
+                        for mut hit in outcome.hits {
+                            let remote_path = hit.path.to_string_lossy().into_owned();
+                            if let Ok(mirror) = file_service::mirror_path(&remote_id, &remote_path)
+                            {
+                                hit.path = mirror;
+                                hits.push(hit);
+                            }
+                        }
+                        Ok(workspace_fs::SearchOutcome {
+                            hits,
+                            truncated: outcome.truncated,
+                        })
+                    } else {
+                        workspace_fs::search_root(&root, &query, SEARCH_LIMIT)
+                    }
+                })
                 .await;
             workspace
                 .update(cx, |workspace, cx| {
@@ -132,10 +153,10 @@ impl Workspace {
                     };
                     prompt.searching = false;
                     match outcome {
-                        Ok(hits) => {
-                            prompt.truncated = hits.len() >= SEARCH_LIMIT;
-                            prompt.selected = (!hits.is_empty()).then_some(0);
-                            prompt.hits = hits;
+                        Ok(outcome) => {
+                            prompt.truncated = outcome.truncated;
+                            prompt.selected = (!outcome.hits.is_empty()).then_some(0);
+                            prompt.hits = outcome.hits;
                             prompt.error = None;
                         }
                         Err(error) => {
@@ -410,118 +431,6 @@ impl Workspace {
     }
 }
 
-/// Find `query` under `root`: ripgrep when it is installed, an ignore-aware walk otherwise.
-fn search_workspace(root: &Path, query: &str) -> Result<Vec<SearchHit>, String> {
-    match std::process::Command::new("rg")
-        .args([
-            "--vimgrep",
-            "--no-heading",
-            "--color",
-            "never",
-            "--smart-case",
-            "--no-require-git",
-            "--max-count",
-            "40",
-            "--",
-            query,
-        ])
-        .arg(root)
-        .output()
-    {
-        Ok(output) => {
-            let code = output.status.code();
-            if code != Some(0) && code != Some(1) {
-                return Err(format!(
-                    "Search failed: {}",
-                    String::from_utf8_lossy(&output.stderr).trim()
-                ));
-            }
-            let mut hits = Vec::new();
-            for line in String::from_utf8_lossy(&output.stdout).lines() {
-                if hits.len() >= SEARCH_LIMIT {
-                    break;
-                }
-                let mut parts = line.splitn(4, ':');
-                let Some(path) = parts.next() else { continue };
-                let Some(line_number) = parts.next().and_then(|value| value.parse().ok()) else {
-                    continue;
-                };
-                let Some(column) = parts.next().and_then(|value| value.parse().ok()) else {
-                    continue;
-                };
-                let Some(text) = parts.next() else { continue };
-                hits.push(SearchHit {
-                    path: PathBuf::from(path),
-                    line: line_number,
-                    column,
-                    text: text.to_owned(),
-                });
-            }
-            Ok(hits)
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Ok(fallback_search(root, query))
-        }
-        Err(error) => Err(format!("Search failed: {error}")),
-    }
-}
-
-/// The fallback for machines without ripgrep: walk the tree and match lines plainly.
-fn fallback_search(root: &Path, query: &str) -> Vec<SearchHit> {
-    let needle = query.to_lowercase();
-    let mut builder = ignore::WalkBuilder::new(root);
-    builder
-        .hidden(true)
-        .git_ignore(true)
-        .git_global(true)
-        .git_exclude(true)
-        .require_git(false)
-        .parents(true)
-        .max_depth(Some(12))
-        .filter_entry(|entry| {
-            let name = entry.file_name().to_string_lossy();
-            !matches!(
-                name.as_ref(),
-                "target" | "node_modules" | "vendor" | "__pycache__"
-            )
-        });
-    let mut hits = Vec::new();
-    for entry in builder.build().flatten() {
-        if hits.len() >= SEARCH_LIMIT {
-            break;
-        }
-        let Some(kind) = entry.file_type() else {
-            continue;
-        };
-        if !kind.is_file() {
-            continue;
-        }
-        let path = entry.path();
-        if std::fs::metadata(path).is_ok_and(|meta| meta.len() > 1_000_000) {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(path) else {
-            continue;
-        };
-        for (index, line) in text.lines().enumerate() {
-            let lower = line.to_lowercase();
-            let Some(column) = lower.find(&needle) else {
-                continue;
-            };
-            hits.push(SearchHit {
-                path: path.to_path_buf(),
-                line: index as u32 + 1,
-                column: column as u32 + 1,
-                text: line.to_owned(),
-            });
-            if hits.len() >= SEARCH_LIMIT {
-                break;
-            }
-        }
-    }
-    hits
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -535,7 +444,8 @@ mod tests {
         std::fs::write(dir.join("src/lib.rs"), "fn needle() {}\nlet other = 1;\n").expect("lib");
         std::fs::write(dir.join("target/out.txt"), "needle in target\n").expect("target file");
 
-        let hits = search_workspace(&dir, "needle").expect("search");
+        let outcome = workspace_fs::search_root(&dir, "needle", SEARCH_LIMIT).expect("search");
+        let hits = outcome.hits;
         assert!(
             hits.iter()
                 .any(|hit| hit.path == dir.join("src/lib.rs") && hit.line == 1),
@@ -549,7 +459,7 @@ mod tests {
         );
 
         // The fallback used when ripgrep is absent walks the same ignore-aware tree.
-        let fallback = fallback_search(&dir, "NEEDLE");
+        let fallback = workspace_fs::fallback_search(&dir, "NEEDLE");
         assert_eq!(fallback.len(), 1);
         assert_eq!(fallback[0].path, dir.join("src/lib.rs"));
         assert_eq!(fallback[0].line, 1);

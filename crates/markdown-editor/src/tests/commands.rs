@@ -290,6 +290,23 @@ fn backspace_in_empty_code_block_makes_a_paragraph() {
 }
 
 #[test]
+fn deleting_an_empty_paragraph_after_a_code_block_removes_the_gap() {
+    let mut m = model("```\ncode\n```\n\n");
+    assert_eq!(m.document().leaves().count(), 2);
+    caret_in(&mut m, 1, 0);
+    m.delete(false).unwrap();
+    assert_eq!(m.source(), "```\ncode\n```");
+    assert_eq!(m.caret().unwrap().offset, 4);
+
+    let mut m = model("```\ncode\n```\n\n");
+    caret_in(&mut m, 0, 4);
+    m.delete(true).unwrap();
+    assert_eq!(m.source(), "```\ncode\n```");
+    assert_eq!(m.caret().unwrap().offset, 4);
+    assert_invariants(&m);
+}
+
+#[test]
 fn backspace_at_start_of_code_block_moves_to_previous_block() {
     let source = "x\n\n```\ncode\n```";
     let mut m = model(source);

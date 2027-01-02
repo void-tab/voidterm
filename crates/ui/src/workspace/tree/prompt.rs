@@ -70,15 +70,15 @@ enum TreePromptJob {
         to: PathBuf,
     },
     RemoteWrite {
-        rpc: crate::ssh_agent::AgentRpc,
+        rpc: ::remote::AgentRpc,
         path: String,
     },
     RemoteCreateDir {
-        rpc: crate::ssh_agent::AgentRpc,
+        rpc: ::remote::AgentRpc,
         path: String,
     },
     RemoteRename {
-        rpc: crate::ssh_agent::AgentRpc,
+        rpc: ::remote::AgentRpc,
         from: String,
         to: String,
         mirror: Option<(PathBuf, PathBuf)>,
@@ -87,10 +87,19 @@ enum TreePromptJob {
 
 /// What a finished tree prompt job needs the UI to do.
 enum TreePromptOutcome {
-    LocalCreated { dir: PathBuf, path: PathBuf },
-    LocalRenamed { from: PathBuf, to: PathBuf },
+    LocalCreated {
+        dir: PathBuf,
+        path: PathBuf,
+    },
+    LocalRenamed {
+        from: PathBuf,
+        to: PathBuf,
+    },
     RemoteChanged,
-    RemoteRenamed { mirror: Option<(PathBuf, PathBuf)> },
+    RemoteRenamed {
+        mirror: Option<(PathBuf, PathBuf)>,
+        remote_path: String,
+    },
 }
 
 /// Run a tree prompt's disk or agent work; blocking is fine on the background executor.
@@ -131,7 +140,10 @@ fn run_tree_prompt(job: TreePromptJob) -> Result<TreePromptOutcome, String> {
         } => {
             rpc.rename(&from, &to)
                 .map_err(|error| tree_io_error_from("rename it", &error))?;
-            Ok(TreePromptOutcome::RemoteRenamed { mirror })
+            Ok(TreePromptOutcome::RemoteRenamed {
+                mirror,
+                remote_path: to,
+            })
         }
     }
 }
@@ -364,13 +376,16 @@ impl Workspace {
                     TreePromptOutcome::RemoteChanged => {
                         self.refresh_active_remote_tree(cx);
                     }
-                    TreePromptOutcome::RemoteRenamed { mirror } => {
+                    TreePromptOutcome::RemoteRenamed {
+                        mirror,
+                        remote_path,
+                    } => {
                         if let Some((old, new)) = mirror {
                             if let Some(parent) = new.parent() {
                                 let _ = fs::create_dir_all(parent);
                             }
                             let _ = fs::rename(&old, &new);
-                            crate::remote_fs::rekey(&old, &new);
+                            self.file_service.relocate(&old, &new, &remote_path);
                             self.retarget_open_paths(&old, &new, cx);
                         }
                         self.refresh_active_remote_tree(cx);

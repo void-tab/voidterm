@@ -178,6 +178,22 @@ impl Workspace {
             self.close_settings(window, cx);
             return;
         }
+        if let Some(view) = self.overlays.markdown_conflict.clone() {
+            cx.stop_propagation();
+            match (plain, key.as_str()) {
+                (true, "escape") => {
+                    self.overlays.markdown_conflict = None;
+                    cx.notify();
+                }
+                (true, "enter") => {
+                    self.overlays.markdown_conflict = None;
+                    view.update(cx, |view, cx| view.overwrite_conflict(cx));
+                    cx.notify();
+                }
+                _ => {}
+            }
+            return;
+        }
         if let Some(view) = self.overlays.code_conflict.clone() {
             cx.stop_propagation();
             match (plain, key.as_str()) {

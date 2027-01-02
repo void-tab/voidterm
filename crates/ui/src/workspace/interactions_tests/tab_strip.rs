@@ -47,8 +47,10 @@ fn interactions_work_end_to_end() {
             SharedString::from("Split down"),
             SharedString::from("New tab"),
             SharedString::from("Open file…"),
+            SharedString::from("Close other tabs"),
+            SharedString::from("Close tabs to the right"),
         ],
-        "the note tab menu offers Close for a permanent document tab"
+        "the note tab menu offers closing the other tabs, not the permanent document tab"
     );
     assert_eq!(
         menu.1, "core.space.rename",
@@ -109,6 +111,8 @@ fn interactions_work_end_to_end() {
                 SharedString::from("Open file…"),
                 SharedString::from("Notify on command finish"),
                 SharedString::from("Close tab"),
+                SharedString::from("Close other tabs"),
+                SharedString::from("Close tabs to the right"),
             ][..]
         ),
         "the terminal tab menu is not the tab menu"

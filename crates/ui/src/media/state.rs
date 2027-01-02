@@ -4,8 +4,13 @@
 use super::*;
 
 impl MediaView {
-    /// A viewer over `path`, loading or probing the file in the background.
-    pub(crate) fn new(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// A viewer whose image saves go through `service` for remote mirror paths.
+    pub(crate) fn new_with_service(
+        path: PathBuf,
+        service: Arc<crate::file_service::FileService>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let brightness = cx.new(|_| {
             SliderState::new()
                 .min(-100.0)
@@ -67,6 +72,7 @@ impl MediaView {
         );
         let mut view = Self {
             path,
+            service,
             id: cx.entity_id(),
             preview: true,
             focus: cx.focus_handle(),

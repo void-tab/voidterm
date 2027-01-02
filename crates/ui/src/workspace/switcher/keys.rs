@@ -143,7 +143,7 @@ impl Workspace {
                     .as_ref()
                     .is_some_and(|project| same_path(&project.root, &path));
                 if !already {
-                    self.open_project(&path, window, cx);
+                    self.open_project_path(&path, window, cx);
                 }
                 self.switcher.visible = false;
                 self.switcher.cursor = None;

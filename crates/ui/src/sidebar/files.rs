@@ -26,46 +26,7 @@ const TREE_INDENT: f32 = 12.0;
 /// Where the tree's first level starts, so its names line up with the section's label.
 const TREE_BASE_INDENT: f32 = 10.0;
 
-/// A file's working-tree state, as the tree paints it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FileChange {
-    /// A tracked file with edits.
-    Modified,
-    /// A newly staged file.
-    Added,
-    /// A file git has never seen.
-    Untracked,
-    /// A tracked file removed from the working tree.
-    Deleted,
-    /// A file moved or renamed.
-    Renamed,
-    /// A merge conflict.
-    Conflict,
-}
-
-impl FileChange {
-    /// The one-letter mark shown beside the name.
-    pub(crate) fn letter(self) -> &'static str {
-        match self {
-            Self::Modified => "M",
-            Self::Added | Self::Untracked => "A",
-            Self::Deleted => "D",
-            Self::Renamed => "R",
-            Self::Conflict => "!",
-        }
-    }
-
-    /// How one state outranks another when a directory rolls its children up.
-    pub(crate) fn rank(self) -> u8 {
-        match self {
-            Self::Conflict => 5,
-            Self::Modified => 4,
-            Self::Added | Self::Untracked => 3,
-            Self::Deleted => 2,
-            Self::Renamed => 1,
-        }
-    }
-}
+pub(crate) use workspace_fs::FileChange;
 
 /// The file tree in the sidebar: the directory the focused space points at, and what is open
 /// under it.
@@ -93,6 +54,8 @@ pub(crate) struct FileTreeProps {
     pub focused: bool,
     /// Whether the tree is showing ignored files.
     pub show_ignored: bool,
+    /// Whether the tree's listing is still being fetched from the remote host.
+    pub loading: bool,
     /// The active filter text, when the filter is open.
     pub filter: String,
     /// The filter input, when the filter bar is showing.
@@ -300,7 +263,20 @@ pub(super) fn files_group(
         })
         .child(header)
         .children(filter_row)
-        .when(!collapsed, |this| this.children(rows))
+        .when(!collapsed, |this| {
+            if props.loading && rows.is_empty() {
+                this.child(
+                    div()
+                        .px(px(TREE_BASE_INDENT))
+                        .py(px(4.0))
+                        .text_size(px(theme::SMALL_SIZE))
+                        .text_color(color(theme::dim()))
+                        .child("Loading files\u{2026}"),
+                )
+            } else {
+                this.children(rows)
+            }
+        })
         .into_any_element()
 }
 

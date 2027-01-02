@@ -1,10 +1,10 @@
 //! Editing the revealed code fence: language via the opening line, and
 //! deleting the fence turning the block back into plain Markdown.
 
-use gpui::{Modifiers, MouseButton, TestAppContext, px};
+use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, px};
 
 use super::support::*;
-use crate::{BlockKind, BlockSelection};
+use crate::{BlockEditorState, BlockKind, BlockSelection};
 
 const NOTE: &str = "text\n\n```rust\nlet x = 1;\n```";
 
@@ -165,6 +165,108 @@ fn a_rendered_code_block_puts_its_language_label_on_the_first_line(cx: &mut Test
         room, plain_room,
         "the language label adds no room above the code: {room:?} against {plain_room:?}"
     );
+}
+
+#[gpui::test]
+fn backspace_removes_the_empty_line_below_a_code_block(cx: &mut TestAppContext) {
+    let (editor, cx) = open(cx, "```\ncode\n```\n\n");
+    assert_eq!(source(&editor, cx), "```\ncode\n```\n\n");
+    caret_in(cx, &editor, 1, 0);
+    keys(cx, "backspace");
+    assert_eq!(source(&editor, cx), "```\ncode\n```");
+    assert!(
+        editor.read_with(cx, |e, _| e
+            .fence_edit()
+            .is_some_and(|edit| edit.line == crate::fence::FenceLine::Closing)),
+        "the caret lands on the closing fence line, not inside the code"
+    );
+}
+
+#[gpui::test]
+fn moving_vertically_into_a_code_block_lands_on_its_fence(cx: &mut TestAppContext) {
+    let (editor, cx) = open(cx, "above\n\n```\ncode\n```\n\nbelow");
+    // Up from the paragraph below lands on the closing fence, then the code.
+    caret_in(cx, &editor, 2, 0);
+    keys(cx, "up");
+    assert!(
+        editor.read_with(cx, |e, _| e
+            .fence_edit()
+            .is_some_and(|edit| edit.line == crate::fence::FenceLine::Closing)),
+        "Up from below the code block skips into the code instead of its fence"
+    );
+    keys(cx, "up");
+    assert!(
+        editor.read_with(cx, |e, _| e.fence_edit().is_none()),
+        "Up from the closing fence enters the code"
+    );
+
+    // Down from the paragraph above lands on the opening fence, then the code.
+    caret_in(cx, &editor, 0, 0);
+    keys(cx, "down");
+    assert!(
+        editor.read_with(cx, |e, _| e
+            .fence_edit()
+            .is_some_and(|edit| edit.line == crate::fence::FenceLine::Opening)),
+        "Down from above the code block skips into the code instead of its fence"
+    );
+    keys(cx, "down");
+    assert!(
+        editor.read_with(cx, |e, _| e.fence_edit().is_none()),
+        "Down from the opening fence enters the code"
+    );
+}
+
+#[gpui::test]
+fn horizontal_motion_leaves_a_fence_at_its_edges(cx: &mut TestAppContext) {
+    let (editor, cx) = open(cx, "above\n\n```\ncode\n```\n\nbelow");
+    caret_in(cx, &editor, 1, 4);
+    keys(cx, "down");
+    assert!(editor.read_with(cx, |e, _| e.fence_edit().is_some()));
+    keys(cx, "right");
+    assert_eq!(
+        caret_leaf_offset(&editor, cx),
+        (2, 0),
+        "Right at the end of the closing fence did not leave the block"
+    );
+    assert!(editor.read_with(cx, |e, _| e.fence_edit().is_none()));
+
+    caret_in(cx, &editor, 1, 0);
+    keys(cx, "up home left");
+    assert_eq!(
+        caret_leaf_offset(&editor, cx),
+        (0, 5),
+        "Left at the start of the opening fence did not leave the block"
+    );
+    assert!(editor.read_with(cx, |e, _| e.fence_edit().is_none()));
+
+    // From the code body: Left enters the opening fence line, Right enters
+    // the closing fence line, both as the adjacent source lines.
+    caret_in(cx, &editor, 1, 0);
+    keys(cx, "left");
+    assert!(editor.read_with(cx, |e, _| {
+        e.fence_edit()
+            .is_some_and(|edit| edit.line == crate::fence::FenceLine::Opening)
+    }));
+    caret_in(cx, &editor, 1, 4);
+    keys(cx, "right");
+    assert!(
+        editor.read_with(cx, |e, _| e.fence_edit().is_some_and(|edit| edit.line
+            == crate::fence::FenceLine::Closing
+            && edit.caret == 0))
+    );
+}
+
+fn caret_leaf_offset(editor: &Entity<BlockEditorState>, cx: &VisualTestContext) -> (usize, usize) {
+    editor.read_with(cx, |e, _| {
+        let caret = e.model().caret().unwrap();
+        let leaf = e
+            .model()
+            .document()
+            .leaves()
+            .position(|block| block.id() == caret.block)
+            .unwrap();
+        (leaf, caret.offset)
+    })
 }
 
 const PRIMARY: &str = if cfg!(target_os = "macos") {

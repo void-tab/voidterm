@@ -1,0 +1,31 @@
+[package]
+name = "remote"
+description = "Remote SSH agent: framed protocol v2, persistent daemon, stdio proxy and client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "voidterm-agent"
+path = "src/bin/voidterm-agent.rs"
+
+[dependencies]
+crossbeam-channel.workspace = true
+fsutil.workspace = true
+notify.workspace = true
+rustix = { workspace = true, features = ["fs", "process", "net", "event"] }
+sha2.workspace = true
+term.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+ulid.workspace = true
+vt.workspace = true
+workspace-fs.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

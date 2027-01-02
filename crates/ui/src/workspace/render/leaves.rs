@@ -397,10 +397,14 @@ impl Workspace {
         };
         let (name, error, raw, editor, scroll, root, file_path) = {
             let view = view.read(cx);
+            let raw = view.raw_view();
+            let error = view
+                .error()
+                .or_else(|| raw.as_ref().and_then(|raw| raw.read(cx).error.clone()));
             (
                 view.name(),
-                view.error(),
-                view.raw_view(),
+                error,
+                raw,
                 view.state.clone(),
                 view.scroll.clone(),
                 view.root().to_path_buf(),

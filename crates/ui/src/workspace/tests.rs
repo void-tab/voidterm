@@ -30,6 +30,7 @@ mod layouts;
 mod palette;
 mod plugins;
 mod remotes;
+mod remotes_catalog;
 mod session;
 mod settings;
 mod spaces;

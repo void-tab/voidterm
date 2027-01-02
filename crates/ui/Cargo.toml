@@ -13,7 +13,7 @@ license.workspace = true
 profiling = ["gpui-kit/profiler", "gpui-kit/inspector"]
 
 [dependencies]
-auto = { path = "../auto", version = "0.10.1" }
+auto = { path = "../auto", version = "0.10.6" }
 fsutil.workspace = true
 gpui-kit.workspace = true
 gpui-kit-markdown-editor.workspace = true
@@ -24,6 +24,8 @@ futures.workspace = true
 net.workspace = true
 plugin-host.workspace = true
 plugin-runtime.workspace = true
+remote.workspace = true
+workspace-fs.workspace = true
 ignore.workspace = true
 notify.workspace = true
 regex.workspace = true

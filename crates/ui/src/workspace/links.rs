@@ -89,12 +89,14 @@ impl Workspace {
             };
             match created {
                 Ok(note) => {
+                    let note_path = note.path.clone();
                     self.spaces.set.update(cx, |spaces, _| {
                         if let Some(entry) = spaces.get_mut(source_space) {
                             entry.subnotes.push(note.clone());
                             entry.subnotes.sort_by_key(|note| note.name.to_lowercase());
                         }
                     });
+                    self.remote_note_created(&note_path, cx);
                     self.open_subnote(source_space, &note.slug, window, cx);
                 }
                 Err(problem) => {
@@ -116,10 +118,13 @@ impl Workspace {
                     .as_ref()
                     .map(|project| project.root.clone())
                     .unwrap_or_else(|| self.work_dir.clone());
-                self.spaces.set.update(cx, |spaces, _| {
+                let note_path = space.path.clone();
+                let index = self.spaces.set.update(cx, |spaces, _| {
                     spaces.push(SpaceEntry::note(space, root));
                     spaces.len() - 1
-                })
+                });
+                self.remote_note_created(&note_path, cx);
+                index
             }
             Err(problem) => {
                 tracing::error!(%problem, "wiki link: could not create the note");

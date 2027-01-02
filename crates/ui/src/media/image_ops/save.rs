@@ -26,10 +26,13 @@ impl MediaView {
         self.error = None;
         self.notice = None;
         let path = self.path.clone();
+        let service = Arc::clone(&self.service);
         cx.spawn_in(window, async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { image_doc::save(&path, &source, &adjustments, format, stamp) })
+                .spawn(async move {
+                    image_doc::save(&service, &path, &source, &adjustments, format, stamp)
+                })
                 .await;
             cx.update(|window, cx| {
                 view.update(cx, |view, cx| {

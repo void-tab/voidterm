@@ -146,10 +146,50 @@ impl BlockEditorState {
     }
 
     fn horizontal(&mut self, forward: bool, extend: bool, cx: &mut Context<Self>) {
-        if self.fence_edit.is_some() {
+        if let Some(edit) = self.fence_edit.clone() {
             if extend {
                 self.commit_fence_edit(cx);
             } else if self.fence_move(forward, None, cx) {
+                return;
+            } else {
+                // At a fence's edge: Right from the opening fence enters the
+                // code, Left from the closing fence enters it from the end,
+                // and the outer edges leave the block like any other lines.
+                let len = self.model.doc.leaf_len(edit.block).unwrap_or(0);
+                let edge = match (edit.line, forward) {
+                    (FenceLine::Opening, true) => BlockPosition::new(edit.block, 0),
+                    (FenceLine::Closing, false) => BlockPosition::new(edit.block, len),
+                    (FenceLine::Opening, false) => {
+                        self.step_horizontal(BlockPosition::new(edit.block, 0), false)
+                    }
+                    (FenceLine::Closing, true) => {
+                        self.step_horizontal(BlockPosition::new(edit.block, len), true)
+                    }
+                };
+                self.commit_fence_edit(cx);
+                self.goal_x = None;
+                self.move_to(edge, false, cx);
+                return;
+            }
+        }
+        if !extend
+            && let Some((anchor, head)) = self.head_anchor()
+            && anchor == head
+            && let Some(block) = self.source_code_block(head.block)
+        {
+            let len = self.model.doc.leaf_len(block).unwrap_or(0);
+            if forward && head.offset == len {
+                // Right at the end of the last code line enters the closing
+                // fence line, the next source line.
+                self.end_composition();
+                self.enter_fence_line_at(block, FenceLine::Closing, Some(0), cx);
+                return;
+            }
+            if !forward && head.offset == 0 {
+                // Left at the start of the first code line enters the opening
+                // fence line, the previous source line.
+                self.end_composition();
+                self.enter_fence_line_at(block, FenceLine::Opening, None, cx);
                 return;
             }
         }
@@ -277,6 +317,22 @@ impl BlockEditorState {
             }
         };
         drop(frame);
+        if !extend
+            && target.block != head.block
+            && self.model.doc.plain(head.block).is_none()
+            && let Some(block) = self.source_code_block(target.block)
+        {
+            // Moving into a code block from a neighbouring line lands on its
+            // fence line first, like Source/Live Preview line movement.
+            self.end_composition();
+            let line = if down {
+                FenceLine::Opening
+            } else {
+                FenceLine::Closing
+            };
+            self.enter_fence_line(block, line, cx);
+            return;
+        }
         let goal = self.goal_x;
         self.move_to(self.model.doc.clamp(target), extend, cx);
         self.goal_x = goal;

@@ -9,18 +9,19 @@ use super::*;
 impl Workspace {
     /// The file tree's rows, as the sidebar draws them.
     pub(in crate::workspace) fn file_tree_props(&self, cx: &App) -> sidebar::FileTreeProps {
-        if let Some(tree) = self.content.remote.tree.as_ref()
-            && let Some(host) = self
-                .active_space_entry(cx)
-                .and_then(SpaceEntry::remote_host)
-            && host == tree.host
-        {
+        if let Some(host) = self.active_remote_host(cx) {
+            let tree = self
+                .content
+                .remote
+                .tree
+                .as_ref()
+                .filter(|tree| tree.host == host);
             let cut: HashSet<PathBuf> = self
                 .content
                 .remote
                 .clipboard
                 .as_ref()
-                .filter(|clipboard| clipboard.cut && clipboard.host == tree.host)
+                .filter(|clipboard| clipboard.cut && clipboard.host == host)
                 .map(|clipboard| {
                     clipboard
                         .entries
@@ -29,17 +30,21 @@ impl Workspace {
                         .collect()
                 })
                 .unwrap_or_default();
+            let rows = tree.map_or_else(|| Rc::new(Vec::new()), |tree| tree.drawn.clone());
+            let tree_root = tree.map_or("~", |tree| tree.root.as_str());
+            let loading = tree.is_none_or(|tree| !tree.loaded);
             return sidebar::FileTreeProps {
-                root: format!("{host}: {}", tree.root),
+                root: format!("{host}: {tree_root}"),
                 root_path: PathBuf::new(),
-                rows: tree.drawn.clone(),
+                rows,
                 collapsed: self.content.tree.collapsed,
                 active: self.open_code_file_path(cx),
                 cut: Rc::new(cut),
-                selected: Rc::new(tree.selected.clone()),
-                cursor: tree.cursor.clone(),
+                selected: Rc::new(tree.map(|tree| tree.selected.clone()).unwrap_or_default()),
+                cursor: tree.and_then(|tree| tree.cursor.clone()),
                 focused: false,
                 show_ignored: false,
+                loading,
                 filter: String::new(),
                 filter_input: None,
                 drop_target: self.content.tree.drop_target.clone(),
@@ -70,6 +75,7 @@ impl Workspace {
             cursor: self.content.tree.cursor.clone(),
             focused: self.content.tree.focused,
             show_ignored: self.content.tree.show_ignored,
+            loading: false,
             filter: self.content.tree.filter.clone(),
             filter_input: self.content.tree_filter.clone(),
             drop_target: self.content.tree.drop_target.clone(),
@@ -1111,8 +1117,7 @@ impl Workspace {
     /// Whether the file tree shows a remote host's directory.
     pub(in crate::workspace) fn file_tree_is_remote(&self, cx: &App) -> bool {
         self.content.remote.tree.as_ref().is_some_and(|tree| {
-            self.active_space_entry(cx)
-                .and_then(SpaceEntry::remote_host)
+            self.active_remote_host(cx)
                 .is_some_and(|host| host == tree.host)
         })
     }
@@ -1152,6 +1157,9 @@ impl Workspace {
                         workspace.overlays.error = Some(SharedString::from(error));
                     }
                     if !outcome.deleted.is_empty() {
+                        for path in &outcome.deleted {
+                            workspace.file_service.forget_prefix(path);
+                        }
                         workspace.note_deleted_paths(&outcome.deleted, cx);
                         workspace.content.tree.clear_selection();
                     }
@@ -1504,7 +1512,7 @@ enum DeleteJob {
         path: PathBuf,
         host: String,
         remote_path: String,
-        rpc: Option<crate::ssh_agent::AgentRpc>,
+        rpc: Option<::remote::AgentRpc>,
     },
 }
 

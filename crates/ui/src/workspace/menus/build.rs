@@ -196,6 +196,14 @@ impl Workspace {
         let Some(space) = self.spaces.active else {
             return;
         };
+        if !self.tabs.selected.contains(&index) {
+            self.clear_shared_selection(cx);
+        }
+        let selected_count = if self.tabs.selected.contains(&index) {
+            self.selected_tabs(cx).len()
+        } else {
+            1
+        };
         let Some(tab) = self
             .spaces
             .set
@@ -205,6 +213,12 @@ impl Workspace {
         else {
             return;
         };
+        let tab_count = self
+            .spaces
+            .set
+            .read(cx)
+            .get(space)
+            .map_or(0, |entry| entry.tabs.len());
         let (rename_command, rename_index) = if tab.is_document() {
             (core_id(command_ids::core::SPACE_RENAME), space)
         } else {
@@ -276,8 +290,26 @@ impl Workspace {
         }
         if !contains_document {
             items.push(MenuEntry::new(
-                "Close tab",
+                if selected_count > 1 {
+                    "Close selected tabs"
+                } else {
+                    "Close tab"
+                },
                 core_id(command_ids::core::TAB_CLOSE_AT),
+                serde_json::json!({ "index": index }),
+                IconName::X,
+            ));
+        }
+        if tab_count > 1 {
+            items.push(MenuEntry::new(
+                "Close other tabs",
+                core_id(command_ids::core::TAB_CLOSE_OTHERS),
+                serde_json::json!({ "index": index }),
+                IconName::X,
+            ));
+            items.push(MenuEntry::new(
+                "Close tabs to the right",
+                core_id(command_ids::core::TAB_CLOSE_RIGHT),
                 serde_json::json!({ "index": index }),
                 IconName::X,
             ));
@@ -466,6 +498,12 @@ impl Workspace {
             items.push(filter);
         } else if let Some((host, root)) = remote_tree {
             items.push(MenuEntry::new(
+                "Open Folder",
+                core_id(command_ids::core::FILES_REMOTE_OPEN_FOLDER),
+                serde_json::json!({ "host": host, "path": root }),
+                IconName::Folder,
+            ));
+            items.push(MenuEntry::new(
                 "New file",
                 core_id(command_ids::core::FILES_REMOTE_NEW_FILE),
                 serde_json::json!({ "host": host, "dir": root }),
@@ -567,20 +605,27 @@ impl Workspace {
                     .clipboard
                     .as_ref()
                     .is_some_and(|clipboard| clipboard.host == remote.host);
-            let mut items = vec![
-                MenuEntry::new(
-                    "New file",
-                    core_id(command_ids::core::FILES_REMOTE_NEW_FILE),
-                    serde_json::json!({ "host": remote.host, "dir": dir }),
-                    IconName::FilePlus,
-                ),
-                MenuEntry::new(
-                    "New folder",
-                    core_id(command_ids::core::FILES_REMOTE_NEW_FOLDER),
-                    serde_json::json!({ "host": remote.host, "dir": dir }),
-                    IconName::FolderPlus,
-                ),
-            ];
+            let mut items = Vec::new();
+            if remote.is_dir {
+                items.push(MenuEntry::new(
+                    "Open Folder",
+                    core_id(command_ids::core::FILES_REMOTE_OPEN_FOLDER),
+                    serde_json::json!({ "host": remote.host, "path": remote.path }),
+                    IconName::Folder,
+                ));
+            }
+            items.push(MenuEntry::new(
+                "New file",
+                core_id(command_ids::core::FILES_REMOTE_NEW_FILE),
+                serde_json::json!({ "host": remote.host, "dir": dir }),
+                IconName::FilePlus,
+            ));
+            items.push(MenuEntry::new(
+                "New folder",
+                core_id(command_ids::core::FILES_REMOTE_NEW_FOLDER),
+                serde_json::json!({ "host": remote.host, "dir": dir }),
+                IconName::FolderPlus,
+            ));
             let mut cut = MenuEntry::new(
                 "Cut",
                 core_id(command_ids::core::FILES_CUT),

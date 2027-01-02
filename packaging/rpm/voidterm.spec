@@ -1,6 +1,6 @@
 # The desktop entry, icons, licenses, and release binary are staged into SOURCES
 # by `cargo xtask package-rpm`, which also passes the workspace version.
-%{!?voidterm_version:%global voidterm_version 0.10.1}
+%{!?voidterm_version:%global voidterm_version 0.10.6}
 
 Name:           voidterm
 Version:        %{voidterm_version}

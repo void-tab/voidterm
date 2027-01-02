@@ -86,10 +86,11 @@ impl Workspace {
                             swatch: entry.swatch(),
                             closable: !tab.contains_document(),
                             status: tab.status,
-                            selected: tab
-                                .terminals()
-                                .iter()
-                                .any(|terminal| broadcast.contains(terminal)),
+                            selected: self.tabs.selected.contains(&index)
+                                || tab
+                                    .terminals()
+                                    .iter()
+                                    .any(|terminal| broadcast.contains(terminal)),
                             background,
                             elevated: tab.elevated(cx),
                             rename: self

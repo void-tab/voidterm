@@ -26,6 +26,7 @@ use gpui_kit::{
     SharedString, Subscription, Task, Window,
 };
 
+use crate::file_service::{FileService, RemoteSaveError};
 use crate::stamp::{Stamp, stamp_of};
 
 gpui_kit::actions!(code_view, [SaveCode]);
@@ -218,12 +219,7 @@ fn write_through_temporary<T>(
     write: impl FnOnce(&Path) -> io::Result<T>,
 ) -> io::Result<T> {
     let options = fsutil::AtomicOptions::new().preserve_permissions();
-    let value = fsutil::replace_atomic(path, &options, write)?;
-    // A mirror of a remote file sends the written bytes back through its agent.
-    if let Ok(bytes) = std::fs::read(path) {
-        crate::remote_fs::written(path, &bytes)?;
-    }
-    Ok(value)
+    fsutil::replace_atomic(path, &options, write)
 }
 
 /// What the editor and the thread that saves the file share.
@@ -337,7 +333,29 @@ enum Outcome {
 ///
 /// A file that changed underneath is not written: the other change is worth more
 /// than the keystroke that followed it.
-fn write_pending(writer: &Writer, path: &Path, text: &Rope, revision: u64, force: bool) -> Outcome {
+fn write_pending(
+    writer: &Writer,
+    service: &FileService,
+    path: &Path,
+    text: &Rope,
+    revision: u64,
+    force: bool,
+) -> Outcome {
+    if service.is_remote(path) {
+        let mut bytes = Vec::new();
+        if let Err(error) = text.write_to(&mut bytes) {
+            return Outcome::Failed(error);
+        }
+        return match service.save_remote(path, &bytes, force) {
+            Ok(()) => {
+                writer.remember(stamp_of(path), hash_of(&bytes));
+                writer.wrote(revision);
+                Outcome::Written(revision)
+            }
+            Err(RemoteSaveError::Conflict) => Outcome::Changed,
+            Err(RemoteSaveError::Failed(error)) => Outcome::Failed(io::Error::other(error)),
+        };
+    }
     if !force && changed_underneath(writer, path) {
         return Outcome::Changed;
     }
@@ -416,6 +434,8 @@ pub(crate) struct CodeView {
     pub(crate) error: Option<SharedString>,
     /// The file changed on disk while the buffer held unsaved edits.
     conflict: bool,
+    /// Remote file saves, etags and mirrors.
+    service: Arc<FileService>,
     /// The subscription that watches the editor for changes.
     _change: Subscription,
 }
@@ -434,10 +454,11 @@ pub(crate) enum CodeViewEvent {
 impl EventEmitter<CodeViewEvent> for CodeView {}
 
 impl CodeView {
-    /// A view over `path`, holding `text`: the file's content, read from disk.
-    pub(crate) fn new(
+    /// A view over `path` whose saves go through `service` when it is a remote mirror.
+    pub(crate) fn new_with_service(
         path: PathBuf,
         text: String,
+        service: Arc<FileService>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -472,6 +493,7 @@ impl CodeView {
             preview: true,
             error: None,
             conflict: false,
+            service,
             _change: change,
         }
     }
@@ -500,6 +522,7 @@ impl CodeView {
             preview: false,
             error: None,
             conflict: false,
+            service: Arc::new(FileService::new()),
             _change: change,
         }
     }
@@ -606,6 +629,12 @@ impl CodeView {
     /// Whether the file on disk moved away from an edited buffer.
     pub(crate) fn has_conflict(&self) -> bool {
         self.conflict
+    }
+
+    /// The stamp and hash of the file as this view last read or wrote it.
+    pub(crate) fn disk_version(&self) -> (Option<Stamp>, u64) {
+        let state = lock(&self.writer.state);
+        (state.stamp, state.written)
     }
 
     /// Notice a disk change underneath an edited buffer, so the tab can wear a warning
@@ -715,12 +744,15 @@ impl CodeView {
         };
         self.error = None;
         let writer = self.writer.clone();
+        let service = Arc::clone(&self.service);
         self.write = Some(cx.spawn(async move |view, cx| {
             // The file is written off the UI thread: the window never waits
             // for the disk.
             let outcome = cx
                 .background_executor()
-                .spawn(async move { write_pending(&writer, &path, &text, revision, force) })
+                .spawn(
+                    async move { write_pending(&writer, &service, &path, &text, revision, force) },
+                )
                 .await;
             view.update(cx, |view, cx| view.wrote(outcome, cx)).ok();
         }));
@@ -781,6 +813,26 @@ impl CodeView {
         cx.notify();
     }
 
+    /// Reload the file from disk immediately, discarding pending edits.
+    pub(crate) fn reload_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        let stamp = stamp_of(&path);
+        self.writer.remember(stamp, hash_of(text.as_bytes()));
+        self.writer.forget();
+        self.dirty = false;
+        self.conflict = false;
+        self.error = None;
+        self.state.update(cx, |state, cx| {
+            state.set_value(SharedString::new(text), window, cx)
+        });
+        cx.notify();
+    }
+
     /// Reload the file when it changed on disk and the buffer still holds what
     /// this view last wrote.
     ///
@@ -798,12 +850,20 @@ impl CodeView {
             self.check_disk_conflict(cx);
             return;
         }
-        self.conflict = false;
+        if self.conflict {
+            self.conflict = false;
+            self.error = None;
+            cx.notify();
+        }
         // The stamp says whether the file moved: a file that did not move holds
         // what this view wrote, and is not read again.
         let Some(stamp) = self.writer.stamp() else {
             return;
         };
+        if self.error.is_some() {
+            self.error = None;
+            cx.notify();
+        }
         // The file asked about last is the file that is read: a read that lands
         // after a newer request is dropped.
         self.reloads += 1;
@@ -822,9 +882,17 @@ impl CodeView {
                         return;
                     };
                     view.writer.remember(stamp, hash_of(text.as_bytes()));
-                    view.state.update(cx, |state, cx| {
-                        state.set_value(SharedString::new(text), window, cx)
-                    });
+                    view.writer.forget();
+                    view.dirty = false;
+                    view.conflict = false;
+                    view.error = None;
+                    let unchanged = view.state.read(cx).text().to_string() == text;
+                    if !unchanged {
+                        view.state.update(cx, |state, cx| {
+                            state.set_value(SharedString::new(text), window, cx)
+                        });
+                    }
+                    cx.notify();
                 })
                 .ok();
             })

@@ -32,6 +32,7 @@ impl Workspace {
             return;
         }
         self.broadcast.clear();
+        self.tabs.selected.clear();
         self.remember_tab_anchor(space, index);
         self.activate_tab(index, window, cx);
     }
@@ -268,7 +269,7 @@ impl Workspace {
     }
 
     /// Give keyboard focus to a pane, or to the tab's first terminal when `pane` is `None`.
-    pub(super) fn focus_pane(
+    pub(in crate::workspace) fn focus_pane(
         &self,
         pane: Option<&Pane>,
         window: &mut Window,

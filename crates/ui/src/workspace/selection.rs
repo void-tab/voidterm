@@ -32,12 +32,32 @@ pub(super) enum SelectionAnchor {
 impl Workspace {
     /// Clear every selected pane and forget the range anchor.
     pub(super) fn clear_shared_selection(&mut self, cx: &mut Context<Self>) {
-        let had_selection = self.broadcast.len() > 0 || self.selection_anchor.is_some();
+        let had_selection = self.broadcast.len() > 0
+            || self.selection_anchor.is_some()
+            || !self.tabs.selected.is_empty();
         self.broadcast.clear();
         self.selection_anchor = None;
+        self.tabs.selected.clear();
         if had_selection {
             cx.notify();
         }
+    }
+
+    /// The selected tabs in the active space, in strip order.
+    pub(super) fn selected_tabs(&self, cx: &App) -> Vec<usize> {
+        let Some(space) = self.spaces.active else {
+            return Vec::new();
+        };
+        let count = self.tabs_in(space, cx);
+        let mut tabs: Vec<usize> = self
+            .tabs
+            .selected
+            .iter()
+            .copied()
+            .filter(|index| *index < count)
+            .collect();
+        tabs.sort_unstable();
+        tabs
     }
 
     /// Remember `space`'s tab as the start of a tab range.
@@ -60,6 +80,7 @@ impl Workspace {
             return;
         }
         self.broadcast.clear();
+        self.tabs.selected.clear();
         self.selection_anchor = Some(SelectionAnchor::Space(index));
         self.activate(index, window, cx);
     }
@@ -112,6 +133,7 @@ impl Workspace {
                 .collect()
         };
         self.broadcast.replace(panes);
+        self.tabs.selected.clear();
         self.activate(index, window, cx);
         cx.notify();
     }
@@ -131,6 +153,7 @@ impl Workspace {
             return;
         }
         self.broadcast.clear();
+        self.tabs.selected.clear();
         self.selection_anchor = Some(SelectionAnchor::TerminalSpace(index));
         self.view_terminal_space(index, window, cx);
     }
@@ -181,11 +204,15 @@ impl Workspace {
                 .collect()
         };
         self.broadcast.replace(panes);
+        self.tabs.selected.clear();
         self.view_terminal_space(index, window, cx);
         cx.notify();
     }
 
     /// Shift-clicking a tab selects a range of tabs and activates the clicked tab.
+    ///
+    /// The range is selected as tabs, whatever each tab holds, so non-terminal tabs can
+    /// be closed together; the terminal panes in the range also share typed input.
     pub(super) fn shift_tab_click(
         &mut self,
         index: usize,
@@ -222,6 +249,7 @@ impl Workspace {
             _ => self.remember_tab_anchor(space, anchor_tab),
         }
         let (low, high) = (anchor_tab.min(index), anchor_tab.max(index));
+        self.tabs.selected = (low..=high).collect();
         let panes: Vec<Entity<TerminalView>> = {
             let spaces = self.spaces.set.read(cx);
             let Some(entry) = spaces.get(space) else {
@@ -235,9 +263,6 @@ impl Workspace {
                 .flat_map(|(_, tab)| tab.terminals())
                 .collect()
         };
-        if panes.is_empty() {
-            return;
-        }
         self.broadcast.replace(panes);
         self.activate_tab(index, window, cx);
         cx.notify();
@@ -314,6 +339,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.broadcast.clear();
+        self.tabs.selected.clear();
         self.selection_anchor = terminal
             .as_ref()
             .map(|terminal| SelectionAnchor::Pane(terminal.clone()));

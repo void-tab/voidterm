@@ -42,6 +42,15 @@ fn solid_folder(tint: u32) -> AnyElement {
         .into_any_element()
 }
 
+/// A remote host in the project's swatch color, so remote projects are distinct
+/// from local folders at a glance.
+fn remote_host(tint: u32) -> AnyElement {
+    Icon::new(IconName::Server)
+        .size(px(12.0))
+        .text_color(color(tint))
+        .into_any_element()
+}
+
 fn project_row(
     id: SharedString,
     project: &SwitcherProject,
@@ -60,7 +69,7 @@ fn project_row(
     let menu_path = project.path.clone();
     let emphasis = selected_t.max(focus_t);
     let ink = primitives::mix(color(theme::muted()), color(theme::text()), emphasis);
-    div()
+    let row = div()
         .id(element_id)
         .relative()
         .h(px(theme::ROW_HEIGHT))
@@ -78,7 +87,11 @@ fn project_row(
         .text_color(ink)
         .cursor_pointer()
         .on_hover(on_hover)
-        .child(solid_folder(project.swatch))
+        .child(if project.remote {
+            remote_host(project.swatch)
+        } else {
+            solid_folder(project.swatch)
+        })
         .child(
             div()
                 .flex_1()
@@ -95,13 +108,12 @@ fn project_row(
                 window,
                 cx,
             );
-        })
-        .on_mouse_down(MouseButton::Right, move |event, window, cx| {
-            cx.stop_propagation();
-            on_context(menu_path.clone(), event.position, window, cx);
-        })
-        .test_support()
-        .into_any_element()
+        });
+    let row = row.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+        cx.stop_propagation();
+        on_context(menu_path.clone(), event.position, window, cx);
+    });
+    row.test_support().into_any_element()
 }
 
 fn group_toggle(toggle: GroupToggle, window: &mut Window, cx: &mut App) -> AnyElement {

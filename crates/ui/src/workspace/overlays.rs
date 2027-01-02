@@ -2,7 +2,7 @@ use super::*;
 
 use super::code::human_size;
 use super::files::file_name;
-use super::menus::{CONFIGURE, NO_HOSTS, floating_menu};
+use super::menus::{ADD_REMOTE, CONFIGURE, NO_HOSTS, SHOW_HIDDEN, floating_menu};
 use super::spaces::same_path;
 use crate::primitives;
 
@@ -81,18 +81,27 @@ impl Workspace {
     /// the settings page where the hosts live.
     pub(super) fn remotes_overlay(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let position = self.overlays.remotes_menu?;
+        let show_hidden = self.overlays.remotes_show_hidden;
         let available: Vec<usize> = self
             .remotes
             .iter()
             .enumerate()
-            .filter(|(_, host)| !self.host_connected(&host.alias, cx))
+            .filter(|(_, remote)| !self.host_connected(&remote.id, cx))
+            .filter(|(_, remote)| show_hidden || !remote.is_hidden())
             .map(|(index, _)| index)
             .collect();
+        let hidden_count = self
+            .remotes
+            .iter()
+            .filter(|remote| !self.host_connected(&remote.id, cx) && remote.is_hidden())
+            .count();
         let mut items: Vec<MenuItem> = if available.is_empty() {
             let label = if self.remotes.is_empty() {
-                "No hosts in ~/.ssh/config"
+                "No remotes configured"
+            } else if hidden_count > 0 && !show_hidden {
+                "No visible unconnected remotes"
             } else {
-                "No unconnected hosts"
+                "No unconnected remotes"
             };
             vec![MenuItem {
                 label: SharedString::from(label),
@@ -104,30 +113,86 @@ impl Workspace {
         } else {
             available
                 .into_iter()
-                .map(|index| MenuItem {
-                    label: SharedString::from(self.remotes[index].alias.clone()),
-                    icon: IconName::SquareTerminal,
-                    action: index,
-                    separator_before: false,
-                    shortcut: None,
+                .map(|index| {
+                    let remote = &self.remotes[index];
+                    let label = if remote.name() == remote.alias() {
+                        remote.name().to_owned()
+                    } else {
+                        format!("{} ({})", remote.name(), remote.alias())
+                    };
+                    MenuItem {
+                        label: SharedString::from(label),
+                        icon: if remote.is_hidden() {
+                            IconName::EyeOff
+                        } else {
+                            IconName::SquareTerminal
+                        },
+                        action: index,
+                        separator_before: false,
+                        shortcut: None,
+                    }
                 })
                 .collect()
         };
+        if hidden_count > 0 || show_hidden {
+            items.push(MenuItem {
+                label: SharedString::from(if show_hidden {
+                    "Hide hidden remotes".to_owned()
+                } else {
+                    format!("Show hidden ({hidden_count})")
+                }),
+                icon: if show_hidden {
+                    IconName::EyeOff
+                } else {
+                    IconName::Eye
+                },
+                action: SHOW_HIDDEN,
+                separator_before: true,
+                shortcut: None,
+            });
+        }
         items.push(MenuItem {
-            label: SharedString::from("Configure"),
+            label: SharedString::from("Add remote…"),
+            icon: IconName::Plus,
+            action: ADD_REMOTE,
+            separator_before: true,
+            shortcut: None,
+        });
+        items.push(MenuItem {
+            label: SharedString::from("Manage remotes…"),
             icon: IconName::Settings,
             action: CONFIGURE,
-            separator_before: true,
+            separator_before: false,
             shortcut: None,
         });
         let workspace = cx.entity();
         let on_pick: PickCallback = Rc::new(move |index, window, cx| {
+            if index == SHOW_HIDDEN {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.overlays.remotes_show_hidden =
+                        !workspace.overlays.remotes_show_hidden;
+                    cx.notify();
+                });
+                return;
+            }
+            if index != CONFIGURE && index != ADD_REMOTE && index != NO_HOSTS {
+                let remote = workspace.read_with(cx, |workspace, _| {
+                    workspace.remotes.get(index).map(|remote| remote.id.clone())
+                });
+                if let Some(remote) = remote {
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.overlays.remotes_menu = None;
+                        workspace.connect_remote(&remote, window, cx);
+                    });
+                }
+                return;
+            }
             workspace.update(cx, |workspace, cx| {
                 workspace.overlays.remotes_menu = None;
                 match index {
                     CONFIGURE => workspace.open_settings_at(SettingsSection::Remotes, window, cx),
-                    NO_HOSTS => {}
-                    _ => workspace.connect_host(index, window, cx),
+                    ADD_REMOTE => workspace.open_add_remote_settings(window, cx),
+                    _ => {}
                 }
                 cx.notify();
             });
@@ -566,6 +631,84 @@ impl Workspace {
         }))
     }
 
+    /// The warning before overwriting a Markdown file that changed on disk while edits were
+    /// pending, with the choice to reload the disk version instead.
+    pub(super) fn markdown_conflict_overlay(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let view = self.overlays.markdown_conflict.clone()?;
+        let name = view.read(cx).name();
+        let workspace = cx.entity();
+        let cancel: WindowCallback = {
+            let workspace = workspace.clone();
+            Rc::new(move |_, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.overlays.markdown_conflict = None;
+                    cx.notify();
+                });
+            })
+        };
+        let cancel_button = cancel.clone();
+        let backdrop = cancel;
+        let reload_view = view.clone();
+        let reload: WindowCallback = {
+            let workspace = workspace.clone();
+            Rc::new(move |_, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.overlays.markdown_conflict = None;
+                    reload_view.update(cx, |view, cx| view.reload_conflict(cx));
+                    cx.notify();
+                });
+            })
+        };
+        let reload_button = reload;
+        let confirm: WindowCallback = {
+            let workspace = workspace.clone();
+            Rc::new(move |_, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.overlays.markdown_conflict = None;
+                    view.update(cx, |view, cx| view.overwrite_conflict(cx));
+                    cx.notify();
+                });
+            })
+        };
+        let body = format!(
+            "\u{201c}{name}\u{201d} changed on disk while this buffer had edits waiting to be saved. Saving will replace the version on disk; reloading discards these edits."
+        );
+        let text = div()
+            .line_height(px(19.0))
+            .text_size(px(12.5))
+            .text_color(color(theme::muted()))
+            .child(body);
+        Some(modal(Modal {
+            icon: IconName::CircleAlert,
+            width: MODAL_WIDTH,
+            title: "Overwrite the changed file?".into(),
+            meta: None,
+            content: vec![text.into_any_element()],
+            actions: vec![
+                primitives::tool_button("markdown-conflict-cancel")
+                    .label("Cancel")
+                    .secondary()
+                    .on_click(move |_event, window, cx| cancel_button(window, cx))
+                    .into_any_element(),
+                primitives::tool_button("markdown-conflict-reload")
+                    .label("Reload from disk")
+                    .secondary()
+                    .on_click(move |_event, window, cx| reload_button(window, cx))
+                    .into_any_element(),
+                primitives::tool_button("markdown-conflict-overwrite")
+                    .label("Overwrite")
+                    .danger()
+                    .on_click(move |_event, window, cx| confirm(window, cx))
+                    .into_any_element(),
+            ],
+            backdrop,
+            keys: None,
+        }))
+    }
+
     /// The confirmation before quitting with unsaved edits open.
     pub(super) fn confirm_quit_overlay(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.overlays.confirm_quit {
@@ -759,16 +902,29 @@ impl Workspace {
             return None;
         }
         let single = roots.len() == 1;
-        let name = roots
-            .first()
-            .and_then(|root| root.file_name())
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| {
-                roots
-                    .first()
-                    .map(|root| root.display().to_string())
-                    .unwrap_or_default()
-            });
+        let remote_name = single.then(|| roots.first()).flatten().and_then(|root| {
+            let (remote_id, remote_root) = self.remote_project_for_root(root)?;
+            self.remote_projects_store
+                .projects
+                .iter()
+                .find(|project| {
+                    project.remote_id == remote_id.as_str() && project.root == remote_root
+                })
+                .map(|project| project.name.clone())
+                .or(Some(remote_root))
+        });
+        let name = remote_name.clone().unwrap_or_else(|| {
+            roots
+                .first()
+                .and_then(|root| root.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| {
+                    roots
+                        .first()
+                        .map(|root| root.display().to_string())
+                        .unwrap_or_default()
+                })
+        });
         let owns_data: Vec<bool> = roots
             .iter()
             .map(|root| {
@@ -780,12 +936,16 @@ impl Workspace {
                     && !root_key.starts_with(&data_key)
             })
             .collect();
-        let title = if single {
+        let title = if remote_name.is_some() {
+            format!("Delete remote project \u{201c}{name}\u{201d}?")
+        } else if single {
             format!("Delete \u{201c}{name}\u{201d}?")
         } else {
             format!("Delete {} projects?", roots.len())
         };
-        let body = if single && owns_data[0] {
+        let body = if remote_name.is_some() {
+            "It leaves the projects list here and its local mirror and notes data are removed. Nothing on the remote host is deleted."
+        } else if single && owns_data[0] {
             "Its notes and settings move to the projects folder's trash. The working folder stays where it is."
         } else if single {
             "It leaves the project list. The working folder and its files stay where they are."
@@ -850,11 +1010,18 @@ impl Workspace {
         let index = self.overlays.confirm_delete?;
         let entry = self.space(index, cx)?;
         let topical = entry.is_topical();
+        let remote = entry.is_remote();
         let name = entry.name().to_owned();
         let (heading, body, confirm_label) = if topical {
             (
                 format!("Delete \u{201c}{name}\u{201d}?"),
                 "Its Markdown file moves to .voidterm/trash in the project folder, and its terminal tabs close.",
+                "Delete",
+            )
+        } else if remote {
+            (
+                format!("Delete \u{201c}{name}\u{201d}?"),
+                "Its terminal tabs close and the host connection is released. Nothing on the remote host is deleted.",
                 "Delete",
             )
         } else {

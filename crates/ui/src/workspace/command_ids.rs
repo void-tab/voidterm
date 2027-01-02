@@ -77,6 +77,10 @@ pub mod core {
     /// With no tab to name, the active one goes: that is the same tab
     /// `PANE_CLOSE` closes, which is where the window's own chord runs.
     pub const TAB_CLOSE_AT: &str = "core.tab.close-at";
+    /// Close every tab except the one the caller names.
+    pub const TAB_CLOSE_OTHERS: &str = "core.tab.close-others";
+    /// Close every tab after the one the caller names.
+    pub const TAB_CLOSE_RIGHT: &str = "core.tab.close-right";
     /// Delete the subnote the caller's note tab shows.
     pub const TAB_DELETE_SUBNOTE: &str = "core.tab.delete-subnote";
 
@@ -132,6 +136,8 @@ pub mod core {
     pub const FILES_REMOTE_RENAME: &str = "core.files.remote-rename";
     /// Copy a remote path to the system clipboard.
     pub const FILES_REMOTE_COPY_PATH: &str = "core.files.remote-copy-path";
+    /// Open a remote directory as the window's remote project.
+    pub const FILES_REMOTE_OPEN_FOLDER: &str = "core.files.remote-open-folder";
     /// Search the text of every file in the workspace.
     pub const FILES_SEARCH: &str = "core.files.search";
     /// Reveal the active terminal's working directory in the file tree.
@@ -154,6 +160,8 @@ pub mod core {
     pub const FILES_COPY_PATH: &str = "core.files.copy-path";
     /// Disconnect the remote space the caller names.
     pub const SPACE_DISCONNECT_REMOTE: &str = "core.space.disconnect-remote";
+    /// Open a remote folder in the connected remote window.
+    pub const REMOTE_OPEN_FOLDER: &str = "core.remote.open-folder";
 
     /// Open the workspace switcher to choose a project.
     pub const PROJECT_OPEN_PICKER: &str = "core.project.open-picker";

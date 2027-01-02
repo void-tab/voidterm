@@ -15,7 +15,7 @@ fn connecting_a_host_creates_a_remote_space_and_reuses_the_master() {
 
     use std::os::unix::fs::PermissionsExt as _;
 
-    use crate::ssh::RemoteHost;
+    use crate::ssh::Remote;
 
     let dir = temp_project("voidterm-window", "ssh-remote-tab", PROJECT_FILES);
     let log = dir.join("ssh.log");
@@ -49,7 +49,7 @@ fn connecting_a_host_creates_a_remote_space_and_reuses_the_master() {
         TEST_WINDOW_SIZE,
         move |workspace| {
             workspace.ssh_program = script.display().to_string();
-            workspace.remotes = vec![RemoteHost::new("fake-host")];
+            workspace.remotes = vec![Remote::ssh_config("fake-host")];
         },
     );
     cx.run_until_parked();
@@ -121,7 +121,7 @@ fn connecting_a_host_creates_a_remote_space_and_reuses_the_master() {
         assert_eq!(entry.name(), "fake-host: ~");
         assert_eq!(entry.tabs.len(), 1);
         assert_eq!(workspace.spaces.active, Some(space));
-        assert!(workspace.host_connected("fake-host", cx));
+        assert!(workspace.host_connected(&crate::ssh::RemoteId::ssh_config("fake-host"), cx));
     });
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
@@ -181,14 +181,28 @@ fn connecting_a_host_creates_a_remote_space_and_reuses_the_master() {
         "args: {args}"
     );
 
-    // Disconnecting a path-only remote space removes it and returns the host to the
-    // collapsed list.
+    // A remote space can be deleted from its context menu; deleting it closes its
+    // sessions and returns the host to the collapsed list.
     workspace.update(&mut cx, |workspace, cx| {
-        workspace.disconnect_remote(space, cx);
+        workspace.open_remote_space_menu(space, point(px(10.0), px(10.0)), cx);
     });
+    workspace.read_with(&cx, |workspace, _| {
+        let menu = workspace.overlays.menu.as_ref().expect("remote space menu");
+        assert!(
+            menu.items.iter().any(|item| item.label == "Delete space"),
+            "the remote space menu must offer Delete space"
+        );
+    });
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.delete_space(space, window, cx);
+        });
+    })
+    .expect("delete remote space");
+    cx.run_until_parked();
     workspace.read_with(&cx, |workspace, cx| {
         assert_eq!(workspace.spaces.set.read(cx).len(), before);
-        assert!(!workspace.host_connected("fake-host", cx));
+        assert!(!workspace.host_connected(&crate::ssh::RemoteId::ssh_config("fake-host"), cx));
         assert_eq!(workspace.remotes.len(), 1);
     });
 
@@ -251,13 +265,13 @@ fn the_host_dropdown_configures_the_remotes() {
         return;
     }
 
-    use crate::ssh::RemoteHost;
+    use crate::ssh::Remote;
 
     let dir = temp_project("voidterm-window", "ssh-remotes-configure", PROJECT_FILES);
     let (mut cx, handle, workspace) = session_window(&dir);
 
     workspace.update(&mut cx, |workspace, cx| {
-        workspace.remotes = vec![RemoteHost::new("sec")];
+        workspace.remotes = vec![Remote::ssh_config("sec")];
         cx.notify();
     });
     cx.run_until_parked();
@@ -271,16 +285,16 @@ fn the_host_dropdown_configures_the_remotes() {
     cx.run_until_parked();
     render_frames(&mut cx, handle, 5);
     let configure = cx
-        .update_window(handle, |_, window, _| window.try_find("Configure"))
+        .update_window(handle, |_, window, _| window.try_find("Manage remotes…"))
         .expect("window");
     assert!(
         configure.is_some(),
-        "the host dropdown has no Configure row"
+        "the host dropdown has no Manage remotes row"
     );
 
     // It opens the settings on the Remotes page, with the host in it.
     cx.update_window(handle, |_, window, cx| {
-        window.click("Configure", cx);
+        window.click("Manage remotes…", cx);
     })
     .expect("window");
     cx.run_until_parked();
@@ -322,7 +336,7 @@ fn a_note_connection_creates_a_path_remote_space_and_leaves_the_note_local() {
 
     use std::os::unix::fs::PermissionsExt as _;
 
-    use crate::ssh::RemoteHost;
+    use crate::ssh::Remote;
 
     let dir = temp_project("voidterm-window", "ssh-remote-note", PROJECT_FILES);
     let script = dir.join("fake-ssh.sh");
@@ -342,7 +356,7 @@ fn a_note_connection_creates_a_path_remote_space_and_leaves_the_note_local() {
         TEST_WINDOW_SIZE,
         move |workspace| {
             workspace.ssh_program = script.display().to_string();
-            workspace.remotes = vec![RemoteHost::new("fake-host")];
+            workspace.remotes = vec![Remote::ssh_config("fake-host")];
         },
     );
     cx.run_until_parked();
@@ -449,7 +463,7 @@ fn a_note_connection_creates_a_path_remote_space_and_leaves_the_note_local() {
                 .iter()
                 .any(|entry| entry.is_topical() && entry.name() == note_name)
         );
-        assert!(!workspace.host_connected("fake-host", cx));
+        assert!(!workspace.host_connected(&crate::ssh::RemoteId::ssh_config("fake-host"), cx));
         assert!(workspace.remote_space_rows(cx).is_empty());
     });
 
@@ -581,12 +595,14 @@ fn a_remote_space_lists_opens_and_writes_files_through_its_agent() {
         .args(["symbolic-ref", "HEAD", "refs/heads/remote-test"])
         .status();
 
-    let (server, client) = std::os::unix::net::UnixStream::pair().expect("socket pair");
-    let server_reader = server.try_clone().expect("server clone");
+    let socket = dir.join("agent.sock");
+    let daemon =
+        ::remote::Daemon::bind(&socket, ::remote::DaemonConfig::default()).expect("daemon");
+    let daemon_handle = daemon.handle();
     let server_thread = std::thread::spawn(move || {
-        let _ = term::agent::serve_io(server_reader, server);
+        let _ = daemon.run();
     });
-    let agent = crate::ssh_agent::test_client(client);
+    let agent = ::remote::AgentClient::connect_socket(&socket).expect("agent client");
 
     let mut cx = headless_context();
     let (handle, workspace) = terminal_window(&mut cx, &dir);
@@ -598,9 +614,10 @@ fn a_remote_space_lists_opens_and_writes_files_through_its_agent() {
             spaces.len() - 1
         });
         workspace.spaces.active = Some(index);
-        workspace
-            .ssh_agents
-            .insert("fake-host".to_owned(), std::rc::Rc::new(agent));
+        workspace.ssh_agents.insert(
+            crate::ssh::RemoteId::ssh_config("fake-host"),
+            std::rc::Rc::new(agent),
+        );
         workspace.refresh_remote_tree("fake-host", &dir.to_string_lossy(), cx);
     });
     cx.run_until_parked();
@@ -683,17 +700,61 @@ fn a_remote_space_lists_opens_and_writes_files_through_its_agent() {
         "the remote file did not open in the code editor with its content"
     );
 
-    crate::code_view::write_atomic(&alpha_mirror, "changed-remote").expect("write mirror");
-    assert_eq!(
-        fs::read_to_string(dir.join("alpha.txt")).expect("remote file"),
-        "changed-remote",
-        "a write to the mirror did not upload to the remote file"
-    );
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            let view = workspace
+                .active_tab(cx)
+                .and_then(|tab| {
+                    tab.panes().into_iter().find_map(|pane| match pane {
+                        Pane::Code(view) => Some(view),
+                        _ => None,
+                    })
+                })
+                .expect("the code pane");
+            view.update(cx, |view, cx| {
+                view.state.update(cx, |state, cx| {
+                    state.insert("changed-remote", window, cx);
+                });
+            });
+        });
+    })
+    .expect("edit the remote file");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, _window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            let view = workspace
+                .active_tab(cx)
+                .and_then(|tab| {
+                    tab.panes().into_iter().find_map(|pane| match pane {
+                        Pane::Code(view) => Some(view),
+                        _ => None,
+                    })
+                })
+                .expect("the code pane");
+            view.update(cx, |view, cx| view.save(cx));
+        });
+    })
+    .expect("save the remote file");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let mut saved = false;
+    while std::time::Instant::now() < deadline {
+        cx.run_until_parked();
+        render_frames(&mut cx, handle, 1);
+        if fs::read_to_string(dir.join("alpha.txt"))
+            .is_ok_and(|text| text.contains("changed-remote"))
+        {
+            saved = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(saved, "an editor save did not reach the remote file");
 
     workspace.update(&mut cx, |workspace, _| {
         workspace.ssh_agents.clear();
     });
     drop(workspace);
+    daemon_handle.shutdown();
     let _ = server_thread.join();
     let _ = fs::remove_dir_all(&dir);
 }
@@ -713,12 +774,14 @@ fn the_remote_tree_menu_creates_renames_and_deletes_entries() {
     fs::write(dir.join("alpha.txt"), "alpha").expect("alpha");
     fs::create_dir_all(dir.join("target")).expect("target");
     fs::create_dir_all(dir.join("drop")).expect("drop");
-    let (server, client) = std::os::unix::net::UnixStream::pair().expect("socket pair");
-    let server_reader = server.try_clone().expect("server clone");
+    let socket = dir.join("agent.sock");
+    let daemon =
+        ::remote::Daemon::bind(&socket, ::remote::DaemonConfig::default()).expect("daemon");
+    let daemon_handle = daemon.handle();
     let server_thread = std::thread::spawn(move || {
-        let _ = term::agent::serve_io(server_reader, server);
+        let _ = daemon.run();
     });
-    let agent = crate::ssh_agent::test_client(client);
+    let agent = ::remote::AgentClient::connect_socket(&socket).expect("agent client");
 
     let mut cx = headless_context();
     let (handle, workspace) = terminal_window(&mut cx, &dir);
@@ -729,9 +792,10 @@ fn the_remote_tree_menu_creates_renames_and_deletes_entries() {
             spaces.len() - 1
         });
         workspace.spaces.active = Some(index);
-        workspace
-            .ssh_agents
-            .insert("fake-host".to_owned(), std::rc::Rc::new(agent));
+        workspace.ssh_agents.insert(
+            crate::ssh::RemoteId::ssh_config("fake-host"),
+            std::rc::Rc::new(agent),
+        );
         workspace.refresh_remote_tree("fake-host", &dir.to_string_lossy(), cx);
     });
     cx.run_until_parked();
@@ -960,6 +1024,607 @@ fn the_remote_tree_menu_creates_renames_and_deletes_entries() {
         workspace.ssh_agents.clear();
     });
     drop(workspace);
+    daemon_handle.shutdown();
     let _ = server_thread.join();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_remote_project_syncs_notes_opens_files_and_propagates_note_mutations() {
+    use crate::ssh::Remote;
+
+    let root = temp_dir("voidterm-window", "remote-project");
+    fs::write(root.join("alpha.md"), "# Alpha\n\nbody\n").expect("alpha");
+    fs::create_dir_all(root.join("src")).expect("src");
+    fs::write(root.join("src").join("beta.txt"), "beta-data").expect("beta");
+    let canonical_root = fs::canonicalize(&root).expect("canonical root");
+    let socket = temp_dir("voidterm-window", "remote-project-agent").join("agent.sock");
+    let daemon =
+        ::remote::Daemon::bind(&socket, ::remote::DaemonConfig::default()).expect("daemon");
+    let daemon_handle = daemon.handle();
+    let server_thread = std::thread::spawn(move || {
+        let _ = daemon.run();
+    });
+    let agent = ::remote::AgentClient::connect_socket(&socket).expect("agent client");
+    let rpc = agent.rpc();
+    let remote_id = crate::ssh::RemoteId::ssh_config("fake-host");
+
+    let work = temp_dir("voidterm-window", "remote-project-work");
+    let mut cx = headless_context();
+    let (handle, workspace) = terminal_window(&mut cx, &work);
+    cx.run_until_parked();
+    workspace.update(&mut cx, |workspace, _cx| {
+        workspace.remotes = vec![Remote::ssh_config("fake-host")];
+        workspace.remote_projects_path = work.join("remote-projects.toml");
+        workspace
+            .ssh_agents
+            .insert(remote_id.clone(), std::rc::Rc::new(agent));
+    });
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_remote_project(
+                &remote_id,
+                &canonical_root.to_string_lossy(),
+                window,
+                cx,
+            );
+        });
+    })
+    .expect("open remote project");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        cx.run_until_parked();
+        let opened = workspace.read_with(&cx, |workspace, _| {
+            workspace
+                .project
+                .as_ref()
+                .and_then(|project| project.remote_origin().map(|_| true))
+                .unwrap_or(false)
+        });
+        if opened {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the remote project did not open"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    let mirror_root = workspace.read_with(&cx, |workspace, _| {
+        let project = workspace.project.as_ref().expect("project");
+        let (id, remote_root, mirror) = project.remote_origin().expect("remote origin");
+        assert_eq!(id, &remote_id);
+        assert_eq!(remote_root, canonical_root.to_string_lossy());
+        assert_eq!(mirror, &project.root);
+        assert_eq!(project.notes_root(), &project.root);
+        project.root.clone()
+    });
+    assert!(mirror_root.join("alpha.md").is_file());
+    assert!(!canonical_root.join(".voidterm").exists());
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        cx.run_until_parked();
+        let tree_ready = workspace.read_with(&cx, |workspace, cx| {
+            let props = workspace.file_tree_props(cx);
+            !props.collapsed && props.rows.iter().any(|row| row.name == "alpha.md")
+        });
+        if tree_ready {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the remote project explorer did not list its files unfolded"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    let note_mirror = mirror_root.join("alpha.md");
+    workspace.read_with(&cx, |workspace, _| {
+        assert_eq!(
+            workspace.file_service.remote_of(&note_mirror),
+            Some((
+                remote_id.clone(),
+                canonical_root
+                    .join("alpha.md")
+                    .to_string_lossy()
+                    .into_owned()
+            ))
+        );
+    });
+    let space_names: Vec<String> = workspace.read_with(&cx, |workspace, cx| {
+        workspace
+            .spaces
+            .set
+            .read(cx)
+            .iter()
+            .map(|entry| entry.name().to_owned())
+            .collect()
+    });
+    assert!(
+        space_names.iter().any(|name| name == "Alpha"),
+        "remote note space missing: {space_names:?}"
+    );
+
+    // Open a remote file through the tree helper and wait for it to load.
+    let beta_mirror = workspace
+        .read_with(&cx, |workspace, _| {
+            workspace.remote_mirror_path(
+                "fake-host",
+                &canonical_root.join("src/beta.txt").to_string_lossy(),
+            )
+        })
+        .expect("beta mirror");
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_tree_row(&beta_mirror, window, cx);
+        });
+    })
+    .expect("open beta");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        cx.run_until_parked();
+        let loaded = workspace.read_with(&cx, |workspace, cx| {
+            workspace.active_tab(cx).is_some_and(|tab| {
+                tab.panes().into_iter().any(|pane| match pane {
+                    Pane::Code(view) => view.read(cx).text(cx) == "beta-data",
+                    _ => false,
+                })
+            })
+        });
+        if loaded {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "remote file did not open"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    // A remote-side change makes the next editor save conflict instead of overwriting.
+    let beta_remote = canonical_root.join("src/beta.txt");
+    let beta_remote_text = beta_remote.to_string_lossy().into_owned();
+    let (_, etag) = rpc.read_file_info(&beta_remote_text).expect("stat beta");
+    rpc.write_file_conditional(&beta_remote_text, b"remote-side", Some(etag), false, true)
+        .expect("remote external write");
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            let view = workspace.active_tab(cx).and_then(|tab| {
+                tab.panes().into_iter().find_map(|pane| match pane {
+                    Pane::Code(view) => Some(view),
+                    _ => None,
+                })
+            });
+            if let Some(view) = view {
+                view.update(cx, |view, cx| {
+                    view.state.update(cx, |state, cx| {
+                        state.insert("local-edit", window, cx);
+                    });
+                });
+            }
+        });
+    })
+    .expect("edit beta");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, _window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            let view = workspace.active_tab(cx).and_then(|tab| {
+                tab.panes().into_iter().find_map(|pane| match pane {
+                    Pane::Code(view) => Some(view),
+                    _ => None,
+                })
+            });
+            if let Some(view) = view {
+                view.update(cx, |view, cx| view.save(cx));
+            }
+        });
+    })
+    .expect("save beta");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        cx.run_until_parked();
+        let conflict = workspace.read_with(&cx, |workspace, _| {
+            workspace.overlays.code_conflict.is_some()
+        });
+        if conflict {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the remote conflict was not reported"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        fs::read_to_string(&beta_remote).expect("beta remote"),
+        "remote-side",
+        "the conflicting save overwrote the remote file"
+    );
+
+    // Creating, renaming and deleting a note syncs all three mutations to the host.
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| workspace.create_space(window, cx));
+    })
+    .expect("create space");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let created_remote = loop {
+        let candidates: Vec<PathBuf> = fs::read_dir(&canonical_root)
+            .expect("read root")
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| {
+                path.extension().and_then(|extension| extension.to_str()) == Some("md")
+                    && path.file_stem().and_then(|stem| stem.to_str()) != Some("alpha")
+            })
+            .collect();
+        if let Some(path) = candidates.first() {
+            break path.clone();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "created note did not reach the host"
+        );
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let created_mirror = {
+        let remote_path = created_remote.to_string_lossy().into_owned();
+        crate::file_service::mirror_path(&remote_id, &remote_path).expect("created mirror")
+    };
+    let created_index = workspace.read_with(&cx, |workspace, cx| {
+        workspace
+            .spaces
+            .set
+            .read(cx)
+            .iter()
+            .position(|entry| {
+                entry
+                    .topical()
+                    .is_some_and(|space| space.path == created_mirror)
+            })
+            .expect("new note space")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_notes(created_index, window, cx)
+        });
+    })
+    .expect("open created note");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.rename_space(created_index, window, cx);
+        });
+    })
+    .expect("rename space");
+    cx.run_until_parked();
+    workspace.update(&mut cx, |workspace, cx| {
+        workspace.commit_title(created_index, "Renamed remote note", cx);
+    });
+    let renamed_remote = canonical_root.join("renamed-remote-note.md");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        if renamed_remote.is_file() && !created_remote.exists() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "renamed note did not reach the host"
+        );
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.delete_space(created_index, window, cx);
+        });
+    })
+    .expect("delete space");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while renamed_remote.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "deleted note did not leave the host"
+        );
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    workspace.update(&mut cx, |workspace, _| {
+        workspace.ssh_agents.clear();
+    });
+    drop(workspace);
+    daemon_handle.shutdown();
+    let _ = server_thread.join();
+}
+
+#[test]
+fn creating_a_remote_project_from_the_modal_makes_a_missing_remote_folder() {
+    use crate::ssh::Remote;
+
+    let host_root = temp_dir("voidterm-window", "remote-new-project-host");
+    let socket = temp_dir("voidterm-window", "remote-new-project-agent").join("agent.sock");
+    let daemon =
+        ::remote::Daemon::bind(&socket, ::remote::DaemonConfig::default()).expect("daemon");
+    let daemon_handle = daemon.handle();
+    let server_thread = std::thread::spawn(move || {
+        let _ = daemon.run();
+    });
+    let agent = ::remote::AgentClient::connect_socket(&socket).expect("agent client");
+    let remote_id = crate::ssh::RemoteId::ssh_config("fake-host");
+
+    let work = temp_dir("voidterm-window", "remote-new-project-work");
+    let control = crate::ssh::control_socket(&remote_id);
+    if let Some(parent) = control.parent() {
+        fs::create_dir_all(parent).expect("control directory");
+    }
+    let _ = fs::write(&control, b"");
+    let mut cx = headless_context();
+    let (handle, workspace) = terminal_window(&mut cx, &work);
+    cx.run_until_parked();
+    workspace.update(&mut cx, |workspace, _cx| {
+        workspace.remotes = vec![Remote::ssh_config("fake-host")];
+        workspace.remote_projects_path = work.join("remote-projects.toml");
+        workspace
+            .ssh_agents
+            .insert(remote_id.clone(), std::rc::Rc::new(agent));
+    });
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_new_project_dialog(window, cx)
+        });
+    })
+    .expect("open new-project modal");
+    cx.run_until_parked();
+    render_frames(&mut cx, handle, 10);
+
+    let created_remote = host_root.join("nested/new-remote");
+    let value = SharedString::from(created_remote.display().to_string());
+    cx.update_window(handle, |_, window, cx| {
+        window.click(("new-project-remote", 0usize), cx);
+    })
+    .expect("select remote host");
+    cx.run_until_parked();
+    render_frames(&mut cx, handle, 2);
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            let dialog = workspace
+                .overlays
+                .new_project
+                .as_ref()
+                .expect("new-project modal");
+            assert_eq!(dialog.remote.as_ref(), Some(&remote_id));
+            dialog
+                .input
+                .update(cx, |input, cx| input.set_value(value, window, cx));
+        });
+    })
+    .expect("set remote path");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| workspace.submit_new_project(window, cx));
+    })
+    .expect("submit remote project");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        cx.run_until_parked();
+        let opened = workspace.read_with(&cx, |workspace, _| {
+            workspace
+                .project
+                .as_ref()
+                .and_then(|project| project.remote_origin().map(|_| true))
+                .unwrap_or(false)
+        });
+        if opened {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the remote project did not open after creation"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let canonical = fs::canonicalize(&created_remote).expect("created remote folder");
+    workspace.update(&mut cx, |workspace, cx| {
+        workspace.refresh_switcher_projects();
+        let space = workspace
+            .spaces
+            .active
+            .expect("a path space for the new remote project");
+        let entry = workspace
+            .spaces
+            .set
+            .read(cx)
+            .get(space)
+            .expect("active space");
+        assert!(
+            entry
+                .tabs
+                .iter()
+                .flat_map(crate::workspace::Tab::terminals)
+                .any(|terminal| terminal.read(cx).is_remote()),
+            "the first terminal of a remote project must open on the remote host"
+        );
+    });
+    workspace.read_with(&cx, |workspace, _| {
+        assert!(workspace.overlays.new_project.is_none());
+        let project = workspace.project.as_ref().expect("project");
+        let (id, root, _) = project.remote_origin().expect("remote origin");
+        assert_eq!(id, &remote_id);
+        assert_eq!(root, canonical.to_string_lossy());
+        let props = workspace.switcher_props();
+        let row = props
+            .projects
+            .iter()
+            .find(|project| project.remote)
+            .expect("the remote project is listed in the switcher");
+        assert_eq!(row.path, project.root);
+    });
+    assert!(
+        created_remote.is_dir(),
+        "creating the remote project did not create its missing folder"
+    );
+
+    let mirror_root = workspace.read_with(&cx, |workspace, _| {
+        workspace
+            .project
+            .as_ref()
+            .expect("remote project")
+            .root
+            .clone()
+    });
+    workspace.update(&mut cx, |workspace, cx| {
+        workspace.open_project_menu(mirror_root.clone(), point(px(20.0), px(140.0)), cx);
+    });
+    workspace.read_with(&cx, |workspace, _| {
+        let menu = workspace.overlays.menu.as_ref().expect("project menu");
+        assert!(
+            menu.items.iter().any(|item| item.label == "Delete"),
+            "a remote project row must offer Delete on right click"
+        );
+    });
+    workspace.update(&mut cx, |workspace, _| {
+        workspace.overlays.confirm_project_delete = Some(vec![mirror_root.clone()]);
+    });
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.delete_projects(&[mirror_root.clone()], window, cx);
+        });
+    })
+    .expect("delete remote project");
+    cx.run_until_parked();
+    workspace.read_with(&cx, |workspace, _| {
+        assert!(
+            workspace.project.is_none(),
+            "the remote project stayed open"
+        );
+        assert!(
+            workspace.remote_projects_store.projects.is_empty(),
+            "the remote project record was not removed"
+        );
+    });
+    assert!(!mirror_root.exists(), "the local mirror was not removed");
+    assert!(
+        created_remote.is_dir(),
+        "deleting a remote project must not touch the host folder"
+    );
+
+    workspace.update(&mut cx, |workspace, _| {
+        workspace.ssh_agents.clear();
+    });
+    drop(workspace);
+    let _ = fs::remove_file(&control);
+    daemon_handle.shutdown();
+    let _ = server_thread.join();
+}
+
+#[test]
+fn connecting_a_remote_opens_an_unfolded_explorer_without_a_header_button() {
+    if gpui_kit::platform::current_headless_renderer()
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        eprintln!("no headless renderer; skipping the window render");
+        return;
+    }
+
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use crate::ssh::Remote;
+
+    let dir = temp_project("voidterm-window", "remote-space-connect", PROJECT_FILES);
+    let log = dir.join("ssh.log");
+    let script = dir.join("fake-ssh.sh");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n\
+             case \"$*\" in *\"-O exit\"*) exit 0;; esac\n\
+             args=\"$*\"\n\
+             while [ $# -gt 0 ]; do\n\
+               case \"$1\" in\n\
+                 -S) shift; if [ -n \"$1\" ]; then : > \"$1\"; fi ;;\n\
+               esac\n\
+               shift\n\
+             done\n\
+             printf '%s\\n' \"$args\" >> \"{}\"\n\
+             exec /bin/sh\n",
+            log.display()
+        ),
+    )
+    .expect("fake ssh");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("executable");
+
+    let remote_id = crate::ssh::RemoteId::ssh_config("fake-host-space");
+    let mut cx = headless_context();
+    let (handle, workspace) = open_workspace_window_set_up(
+        &mut cx,
+        &dir,
+        "/bin/sh",
+        WorkspaceKind::Terminal,
+        TEST_WINDOW_SIZE,
+        move |workspace| {
+            workspace.ssh_program = script.display().to_string();
+            workspace.remotes = vec![Remote::ssh_config("fake-host-space")];
+        },
+    );
+    cx.run_until_parked();
+    render_frames(&mut cx, handle, 5);
+    let windows_before = cx.update(|app| app.windows().len());
+
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.connect_remote(&remote_id, window, cx);
+        });
+    })
+    .expect("connect remote");
+    cx.run_until_parked();
+    render_frames(&mut cx, handle, 8);
+
+    assert_eq!(
+        cx.update(|app| app.windows().len()),
+        windows_before,
+        "Connect must open the remote space in the existing window"
+    );
+    workspace.read_with(&cx, |workspace, cx| {
+        let entry = workspace
+            .spaces
+            .set
+            .read(cx)
+            .iter()
+            .position(|entry| entry.remote_id() == Some(&remote_id))
+            .expect("a remote space");
+        let entry = workspace.spaces.set.read(cx).get(entry).expect("a space");
+        assert_eq!(entry.name(), "fake-host-space: ~");
+        let props = workspace.file_tree_props(cx);
+        assert!(
+            !props.collapsed,
+            "connecting must unfold the file tree so its rows are visible"
+        );
+        assert!(props.loading, "the remote tree starts in its loading state");
+        assert!(props.root.contains("fake-host-space"));
+    });
+    let folder_button = cx
+        .update_window(handle, |_, window, _| {
+            window.try_find("files-open-remote-folder")
+        })
+        .expect("window");
+    assert!(
+        folder_button.is_none(),
+        "the Files header must not show an Open Folder button"
+    );
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while !log.exists() {
+        assert!(std::time::Instant::now() < deadline, "fake ssh never ran");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    workspace.update(&mut cx, |workspace, _| {
+        workspace.ssh_agents.clear();
+    });
+    let _ = fs::remove_file(crate::ssh::control_socket(&remote_id));
     let _ = fs::remove_dir_all(&dir);
 }

@@ -115,9 +115,25 @@ impl Pty {
 
     /// Start `shell` on a new PTY with the child's working directory set to `cwd`.
     pub fn spawn_in(shell: &str, cwd: Option<&Path>, size: Size) -> Result<Self, PtyError> {
+        Self::spawn_in_with_env(shell, cwd, size, &[])
+    }
+
+    /// Start `shell` on a new PTY with `cwd` and extra environment variables.
+    ///
+    /// The remote agent daemon uses this to give a remote shell the environment its
+    /// client asked for; local shells pass no extra pairs.
+    pub fn spawn_in_with_env(
+        shell: &str,
+        cwd: Option<&Path>,
+        size: Size,
+        env: &[(String, String)],
+    ) -> Result<Self, PtyError> {
         let mut command = Command::new(shell);
         if let Some(cwd) = cwd {
             command.current_dir(cwd);
+        }
+        for (key, value) in env {
+            command.env(key, value);
         }
         let nonce = crate::integration::configure(&mut command, shell);
         Self::spawn_command_with_nonce(command, size, nonce)
@@ -264,7 +280,7 @@ impl Pty {
     }
 
     /// The marker nonce the shell integration scripts carry, when one was configured.
-    pub(crate) fn marker_nonce(&self) -> Option<&str> {
+    pub fn marker_nonce(&self) -> Option<&str> {
         self.marker_nonce.as_deref()
     }
 

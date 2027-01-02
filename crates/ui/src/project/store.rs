@@ -8,7 +8,8 @@ use std::{
 };
 
 use super::{
-    METADATA_FILE, MetadataFile, PathSpace, Project, ProjectError, StartupConfig, UiState,
+    METADATA_FILE, MetadataFile, PathSpace, Project, ProjectError, ProjectOrigin, StartupConfig,
+    UiState,
     scan::Watch,
     text::{has_legacy_frontmatter, migrate_frontmatter},
 };
@@ -132,6 +133,28 @@ impl Project {
             self.save_metadata()?;
         }
         Ok(())
+    }
+
+    /// The project's origin: local or a remote mirror.
+    pub fn origin(&self) -> &ProjectOrigin {
+        &self.origin
+    }
+
+    /// The remote identity, remote root and mirror root when this is a remote project.
+    pub fn remote_origin(&self) -> Option<(&crate::ssh::RemoteId, &str, &PathBuf)> {
+        match &self.origin {
+            ProjectOrigin::Remote {
+                remote,
+                remote_root,
+                mirror_root,
+            } => Some((remote, remote_root, mirror_root)),
+            ProjectOrigin::Local => None,
+        }
+    }
+
+    /// The root-level notes directory.
+    pub(crate) fn notes_root(&self) -> &PathBuf {
+        &self.notes_root
     }
 
     /// The identity baked into a space's metadata, when it has one.

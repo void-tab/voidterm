@@ -8,11 +8,11 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-auto = { path = "../auto", version = "0.10.1" }
+auto = { path = "../auto", version = "0.10.6" }
 crossbeam-channel.workspace = true
-net = { path = "../net", version = "0.10.1" }
+net = { path = "../net", version = "0.10.6" }
 plugin.workspace = true
-plugin-host = { path = "../plugin-host", version = "0.10.1" }
+plugin-host = { path = "../plugin-host", version = "0.10.6" }
 serde_json.workspace = true
 tracing.workspace = true
 

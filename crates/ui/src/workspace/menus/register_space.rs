@@ -212,6 +212,35 @@ impl Workspace {
             },
         );
         self.register_core_command(
+            command_ids::core::FILES_REMOTE_OPEN_FOLDER,
+            "Open remote folder",
+            IconName::Folder,
+            |workspace: &mut Workspace, invocation, window, cx| {
+                let host = invocation
+                    .args
+                    .get("host")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let path = invocation
+                    .args
+                    .get("path")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                if host.is_empty() || path.is_empty() {
+                    return;
+                }
+                let remote_id = workspace
+                    .remotes
+                    .iter()
+                    .find(|remote| remote.alias() == host)
+                    .map(|remote| remote.id.clone())
+                    .unwrap_or_else(|| crate::ssh::RemoteId::ssh_config(&host));
+                workspace.open_remote_project(&remote_id, &path, window, cx);
+            },
+        );
+        self.register_core_command(
             command_ids::core::FILES_REMOTE_COPY_PATH,
             "Copy path",
             IconName::Link,
@@ -458,6 +487,14 @@ impl Workspace {
         // The palette is the window's one searchable surface, so every surface the
         // chrome opens from a button is also a command here: settings (on any page)
         // and the window's own chrome.
+        self.register_core_command(
+            command_ids::core::REMOTE_OPEN_FOLDER,
+            "Open remote folder",
+            IconName::Folder,
+            |workspace: &mut Workspace, _invocation, window, cx| {
+                workspace.open_remote_folder_picker(window, cx);
+            },
+        );
         self.register_core_command(
             command_ids::core::APP_SETTINGS,
             "Open settings",

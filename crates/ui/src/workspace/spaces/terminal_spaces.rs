@@ -58,6 +58,7 @@ impl Workspace {
                     if self.spaces.active != Some(index) {
                         self.spaces.active = Some(index);
                         self.spaces.active_tabs.clear();
+                        self.tabs.selected.clear();
                         self.tabs.revealed = None;
                         self.tabs.reveal = None;
                     }
@@ -81,6 +82,7 @@ impl Workspace {
         self.tabs.dragging = None;
         self.tabs.drop_mark = None;
         self.tabs.pane_space_target = None;
+        self.tabs.selected.clear();
         self.spaces.set = borrowed.project_spaces;
         self.spaces.active = borrowed.project_active;
         self.spaces.active_tabs = borrowed.project_active_tabs;

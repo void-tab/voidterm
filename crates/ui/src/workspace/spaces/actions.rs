@@ -179,6 +179,8 @@ impl Workspace {
         // An inline rename belongs to the space it started on.
         let renaming = self.tabs.renaming.take();
         self.tabs.renaming = renaming.filter(|rename| rename.space == index);
+        // A tab range belongs to the strip it was selected in.
+        self.tabs.selected.clear();
         self.spaces.set.update(cx, |spaces, _| {
             if let Some(entry) = spaces.get_mut(index) {
                 entry.status = None;
@@ -312,10 +314,23 @@ impl Workspace {
             cx.notify();
             return;
         };
+        if entry.is_remote() {
+            // A remote space owns no local file: deleting it closes its sessions and
+            // releases the host connection when nothing else on that host remains.
+            self.disconnect_remote(index, cx);
+            if let Some(active) = self.spaces.active {
+                self.activate(active, window, cx);
+            }
+            cx.notify();
+            return;
+        }
         // A note space takes its Markdown to `.voidterm/trash`; a path space has no file, so
         // closing it ends its terminals and forgets its saved root.
-        let slug = entry.topical().map(|space| space.slug.clone());
-        if let Some(slug) = slug {
+        let topical = entry.topical().map(|space| {
+            let folder = space.path.parent().map(|parent| parent.join(&space.slug));
+            (space.slug.clone(), space.path.clone(), folder)
+        });
+        if let Some((slug, path, folder)) = topical {
             let Some(project) = self.project.as_mut() else {
                 cx.notify();
                 return;
@@ -326,6 +341,7 @@ impl Workspace {
                 cx.notify();
                 return;
             }
+            self.remote_note_deleted(&path, folder.as_deref(), cx);
         }
         self.remove_space_at(index, cx);
         if let Some(active) = self.spaces.active {
@@ -455,6 +471,7 @@ impl Workspace {
         self.tabs.dragging = None;
         self.tabs.drop_mark = None;
         self.tabs.pane_space_target = None;
+        self.tabs.selected.clear();
         self.spaces.ids = self.spaces.set.read(cx).iter().map(SpaceId::of).collect();
     }
 
@@ -482,6 +499,9 @@ impl Workspace {
                 }
                 _ => false,
             });
+        if let Some(count) = self.spaces.active.and_then(|space| counts.get(space)) {
+            self.tabs.selected.retain(|index| *index < *count);
+        }
     }
 
     /// The space the window is showing.
@@ -521,10 +541,12 @@ impl Workspace {
                     .as_ref()
                     .map(|project| project.root.clone())
                     .unwrap_or_else(|| self.work_dir.clone());
+                let path = space.path.clone();
                 let index = self.spaces.set.update(cx, |spaces, _| {
                     spaces.push(SpaceEntry::note(space, root));
                     spaces.len() - 1
                 });
+                self.remote_note_created(&path, cx);
                 self.activate(index, window, cx);
                 // The new space's Markdown is the point of creating it: open it.
                 self.open_document(window, cx);
@@ -573,6 +595,7 @@ impl Workspace {
         };
         match project.create_space(&name) {
             Ok(space) => {
+                let note_path = space.path.clone();
                 let noted = self.spaces.set.update(cx, |spaces, _| {
                     // Another window may have closed the space.
                     let Some(entry) = spaces.get_mut(index) else {
@@ -584,6 +607,7 @@ impl Workspace {
                 if !noted {
                     return;
                 }
+                self.remote_note_created(&note_path, cx);
                 self.persist_path_spaces(cx);
                 self.activate(index, window, cx);
                 self.open_document(window, cx);

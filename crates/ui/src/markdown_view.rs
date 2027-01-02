@@ -30,6 +30,7 @@ use gpui_kit::{
 use markdown_editor::{BlockEditorEvent, BlockEditorState};
 
 use crate::code_view::{CodeView, CodeViewEvent, hash_of, write_atomic, write_before_quit};
+use crate::file_service::{FileService, RemoteSaveError};
 use crate::stamp::{Stamp, stamp_of};
 
 /// How long the note waits after the last edit before it writes the file.
@@ -44,6 +45,10 @@ pub(crate) enum MarkdownViewEvent {
     Edited,
     /// The disk state or conflict warning changed.
     DiskState,
+    /// A pending write found the file changed on disk and needs the user's choice.
+    Conflict,
+    /// The raw source editor hit a save conflict that the code-conflict dialog resolves.
+    RawConflict(Entity<CodeView>),
 }
 
 /// What the writer knows about the file on disk: the stamp and hash of the last
@@ -99,6 +104,8 @@ pub(crate) struct MarkdownView {
     write: Option<Task<()>>,
     /// What the writer knows about the file on disk.
     disk: Arc<Mutex<MarkdownDisk>>,
+    /// Remote saves, etags and mirrors.
+    service: Arc<FileService>,
     _change: Subscription,
     /// The raw editor's edit subscription, while raw mode is showing.
     _raw_change: Option<Subscription>,
@@ -107,10 +114,11 @@ pub(crate) struct MarkdownView {
 }
 
 impl MarkdownView {
-    /// A view over `path`, holding `text`.
-    pub(crate) fn new(
+    /// A view over `path` whose saves go through `service` for remote mirrors.
+    pub(crate) fn new_with_service(
         path: PathBuf,
         text: String,
+        service: Arc<FileService>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -146,12 +154,13 @@ impl MarkdownView {
             let pending = view.pending.clone();
             let pending_path = view.pending_path.clone();
             let disk = view.disk.clone();
+            let service = Arc::clone(&view.service);
             let executor = cx.background_executor().clone();
             async move {
                 let path = lock(&pending_path).clone();
                 let target = path.clone();
                 let outcome = write_before_quit(&executor, move || {
-                    match write_pending(&pending, &pending_path, &disk) {
+                    match write_pending(&pending, &pending_path, &disk, &service, false) {
                         WriteOutcome::Failed(error) => Err(error),
                         WriteOutcome::Conflict => {
                             tracing::error!(
@@ -192,6 +201,7 @@ impl MarkdownView {
             pending_path: Arc::new(Mutex::new(path_for_pending)),
             write: None,
             disk,
+            service,
             _change: change,
             _raw_change: None,
             _quit: quit,
@@ -280,10 +290,100 @@ impl MarkdownView {
         cx.notify();
     }
 
+    /// Write the pending edits over the version on disk, after the user confirmed.
+    pub(crate) fn overwrite_conflict(&mut self, cx: &mut Context<Self>) {
+        if self.raw_mode {
+            if let Some(raw) = self.raw.clone() {
+                raw.update(cx, |raw, cx| raw.force_save(cx));
+            }
+            *lock(&self.pending) = None;
+            lock(&self.disk).conflict = false;
+            cx.emit(MarkdownViewEvent::DiskState);
+            cx.notify();
+            return;
+        }
+        let pending = self.pending.clone();
+        let pending_path = self.pending_path.clone();
+        let disk = self.disk.clone();
+        let service = Arc::clone(&self.service);
+        self.write = Some(cx.spawn(async move |view, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move { write_pending(&pending, &pending_path, &disk, &service, true) })
+                .await;
+            match outcome {
+                WriteOutcome::Written | WriteOutcome::Conflict => {
+                    view.update(cx, |_view, cx| {
+                        cx.emit(MarkdownViewEvent::DiskState);
+                        cx.notify();
+                    })
+                    .ok();
+                }
+                WriteOutcome::Failed(error) => {
+                    tracing::error!(%error, "markdown: could not write the file");
+                }
+                WriteOutcome::Skipped => {}
+            }
+        }));
+        cx.notify();
+    }
+
+    /// Discard the pending edits and take the version on disk.
+    pub(crate) fn reload_conflict(&mut self, cx: &mut Context<Self>) {
+        self.write = None;
+        *lock(&self.pending) = None;
+        let path = self.path.clone();
+        if self.raw_mode {
+            if let Some(raw) = self.raw.clone() {
+                let window = cx.active_window().or_else(|| cx.windows().first().copied());
+                if let Some(handle) = window {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        raw.update(cx, |raw, cx| raw.reload_now(window, cx));
+                    });
+                }
+            }
+            {
+                let mut disk = lock(&self.disk);
+                disk.conflict = false;
+                disk.stamp = stamp_of(&path);
+                if let Ok(bytes) = std::fs::read(&path) {
+                    disk.hash = hash_of(&bytes);
+                }
+            }
+            cx.emit(MarkdownViewEvent::DiskState);
+            cx.notify();
+            return;
+        }
+        let current_stamp = stamp_of(&path);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                {
+                    let mut disk = lock(&self.disk);
+                    disk.stamp = current_stamp;
+                    disk.hash = hash_of(text.as_bytes());
+                    disk.conflict = false;
+                }
+                self.state
+                    .update(cx, |state, cx| state.set_source(&text, cx))
+                    .ok();
+                cx.emit(MarkdownViewEvent::DiskState);
+                cx.notify();
+            }
+            Err(_) => {
+                lock(&self.disk).conflict = true;
+                cx.notify();
+            }
+        }
+    }
+
     /// Pick up a clean external change, or raise the conflict warning while edits wait.
     ///
     /// Returns whether the view or its warning changed.
     pub(crate) fn sync_from_disk(&mut self, cx: &mut Context<Self>) -> bool {
+        // Raw mode edits live in the raw code editor, which tracks the file itself.
+        if self.raw_mode {
+            return false;
+        }
         let path = self.path.clone();
         let pending = lock(&self.pending).is_some();
         let (stamp, hash, conflict) = {
@@ -303,6 +403,7 @@ impl MarkdownView {
             if changed && !conflict {
                 lock(&self.disk).conflict = true;
                 cx.emit(MarkdownViewEvent::DiskState);
+                cx.emit(MarkdownViewEvent::Conflict);
                 cx.notify();
                 return true;
             }
@@ -323,26 +424,20 @@ impl MarkdownView {
             }
             return false;
         }
-        // In raw source mode the raw code view owns the text: mark the conflict and
-        // let a save or toggle-back refuse rather than replacing the source behind it.
-        if self.raw_mode {
-            lock(&self.disk).conflict = true;
-        } else {
-            match std::fs::read_to_string(&path) {
-                Ok(text) => {
-                    {
-                        let mut disk = lock(&self.disk);
-                        disk.stamp = current_stamp;
-                        disk.hash = hash_of(text.as_bytes());
-                        disk.conflict = false;
-                    }
-                    self.state
-                        .update(cx, |state, cx| state.set_source(&text, cx))
-                        .ok();
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                {
+                    let mut disk = lock(&self.disk);
+                    disk.stamp = current_stamp;
+                    disk.hash = hash_of(text.as_bytes());
+                    disk.conflict = false;
                 }
-                Err(_) => {
-                    lock(&self.disk).conflict = true;
-                }
+                self.state
+                    .update(cx, |state, cx| state.set_source(&text, cx))
+                    .ok();
+            }
+            Err(_) => {
+                lock(&self.disk).conflict = true;
             }
         }
         cx.emit(MarkdownViewEvent::DiskState);
@@ -404,8 +499,15 @@ impl MarkdownView {
                 return;
             };
             let text = raw.read(cx).text(cx);
+            let (stamp, hash) = raw.read(cx).disk_version();
             raw.update(cx, |raw, _| raw.discard_pending());
             self._raw_change = None;
+            {
+                let mut disk = lock(&self.disk);
+                disk.stamp = stamp;
+                disk.hash = hash;
+                disk.conflict = false;
+            }
             self.publish(&text, cx);
             self.state
                 .update(cx, |state, cx| state.set_source(&text, cx))
@@ -417,17 +519,24 @@ impl MarkdownView {
             let source = self.state.read(cx).source();
             self.publish(&source, cx);
             let path = self.path.clone();
-            let raw = cx.new(|cx| CodeView::new(path, source, window, cx));
+            let service = Arc::clone(&self.service);
+            let raw = cx.new(|cx| CodeView::new_with_service(path, source, service, window, cx));
             let focus = raw.read(cx).focus_handle(cx);
             self._raw_change = Some(cx.subscribe(&raw, |view, raw, event: &CodeViewEvent, cx| {
-                if matches!(event, CodeViewEvent::Edited) {
-                    // Raw-source edits are edits to the same file: autosave them the
-                    // way the rendered editor does, so closing the tab cannot lose
-                    // them and the tab dot follows the file.
-                    let text = raw.read(cx).text(cx);
-                    view.publish(&text, cx);
-                    view.preview = false;
-                    cx.emit(MarkdownViewEvent::Edited);
+                match event {
+                    CodeViewEvent::Edited => {
+                        // Raw-source edits are edits to the same file: autosave them the
+                        // way the rendered editor does, so closing the tab cannot lose
+                        // them and the tab dot follows the file.
+                        let text = raw.read(cx).text(cx);
+                        view.publish(&text, cx);
+                        view.preview = false;
+                        cx.emit(MarkdownViewEvent::Edited);
+                    }
+                    CodeViewEvent::SaveConflict => {
+                        cx.emit(MarkdownViewEvent::RawConflict(raw.clone()));
+                    }
+                    CodeViewEvent::SaveAsRequested => {}
                 }
             }));
             self.raw = Some(raw);
@@ -446,18 +555,29 @@ impl MarkdownView {
         let pending = self.pending.clone();
         let pending_path = self.pending_path.clone();
         let disk = self.disk.clone();
+        let service = Arc::clone(&self.service);
         *lock(&pending) = Some(text.to_owned());
         // The pending write is replaced: a burst of editing is one write.
         self.write = Some(cx.spawn(async move |view, cx| {
             cx.background_executor().timer(WRITE_DELAY).await;
             let outcome = cx
                 .background_executor()
-                .spawn(async move { write_pending(&pending, &pending_path, &disk) })
+                .spawn(
+                    async move { write_pending(&pending, &pending_path, &disk, &service, false) },
+                )
                 .await;
             match outcome {
-                WriteOutcome::Written | WriteOutcome::Conflict => {
+                WriteOutcome::Written => {
                     view.update(cx, |_view, cx| {
                         cx.emit(MarkdownViewEvent::DiskState);
+                        cx.notify();
+                    })
+                    .ok();
+                }
+                WriteOutcome::Conflict => {
+                    view.update(cx, |_view, cx| {
+                        cx.emit(MarkdownViewEvent::DiskState);
+                        cx.emit(MarkdownViewEvent::Conflict);
                         cx.notify();
                     })
                     .ok();
@@ -476,11 +596,35 @@ fn write_pending(
     pending: &Mutex<Option<String>>,
     pending_path: &Mutex<PathBuf>,
     disk: &Mutex<MarkdownDisk>,
+    service: &FileService,
+    force: bool,
 ) -> WriteOutcome {
     let Some(text) = lock(pending).clone() else {
         return WriteOutcome::Skipped;
     };
     let path = lock(pending_path).clone();
+    if service.is_remote(&path) {
+        return match service.save_remote(&path, text.as_bytes(), force) {
+            Ok(()) => {
+                let mut disk = lock(disk);
+                disk.stamp = stamp_of(&path);
+                disk.hash = hash_of(text.as_bytes());
+                disk.conflict = false;
+                let mut waiting = lock(pending);
+                if waiting.as_deref() == Some(text.as_str()) {
+                    *waiting = None;
+                }
+                WriteOutcome::Written
+            }
+            Err(RemoteSaveError::Conflict) => {
+                lock(disk).conflict = true;
+                WriteOutcome::Conflict
+            }
+            Err(RemoteSaveError::Failed(error)) => {
+                WriteOutcome::Failed(std::io::Error::other(error))
+            }
+        };
+    }
     let (stamp, hash) = {
         let disk = lock(disk);
         (disk.stamp, disk.hash)
@@ -504,7 +648,7 @@ fn write_pending(
             Some(Ok(bytes)) => hash_of(bytes) == hash_of(text.as_bytes()),
             _ => false,
         };
-    if changed && !already_written {
+    if changed && !already_written && !force {
         lock(disk).conflict = true;
         return WriteOutcome::Conflict;
     }

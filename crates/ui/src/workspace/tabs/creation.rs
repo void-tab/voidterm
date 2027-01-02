@@ -275,6 +275,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.overlays.confirm_subnote_delete = None;
+        self.tabs.selected.clear();
         let Some((master_slug, path)) = self.spaces.set.read(cx).get(space).and_then(|entry| {
             let master = entry.topical()?.slug.clone();
             let note = entry.subnote(slug)?;
@@ -293,6 +294,7 @@ impl Workspace {
             cx.notify();
             return;
         }
+        self.remote_note_deleted(&path, None, cx);
         let shells: Vec<Entity<crate::terminal_view::quickshell::Quickshell>> = self
             .documents
             .quickshell_tabs
@@ -388,7 +390,7 @@ impl Workspace {
             if dirty || running_job {
                 self.overlays.confirm_discard = Some(PendingDiscard {
                     space,
-                    tab: index,
+                    tabs: vec![index],
                     pane: Some(path),
                     dirty,
                     running_job,
@@ -460,30 +462,149 @@ impl Workspace {
             return;
         };
         match pending.pane {
-            Some(path) => self.close_pane_at(pending.space, pending.tab, path, window, cx),
-            None => self.close_tab_impl(pending.tab, true, window, cx),
+            Some(path) => {
+                let tab = pending.tabs.first().copied().unwrap_or(0);
+                self.close_pane_at(pending.space, tab, path, window, cx);
+            }
+            None => self.close_tabs_impl(pending.space, pending.tabs, true, window, cx),
         }
     }
 
+    /// Close `index`, or every selected tab when `index` belongs to a multi-tab selection.
     pub(in crate::workspace) fn close_tab(
         &mut self,
         index: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_tab_impl(index, false, window, cx);
+        let Some(space) = self.spaces.active else {
+            return;
+        };
+        let selected = self.selected_tabs(cx);
+        let tabs = if selected.len() > 1 && selected.contains(&index) {
+            selected
+        } else {
+            vec![index]
+        };
+        self.close_tab_list(space, tabs, window, cx);
     }
 
-    fn close_tab_impl(
+    /// Close every tab after `index` in the active space.
+    pub(in crate::workspace) fn close_tabs_to_right(
         &mut self,
         index: usize,
-        force: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(space) = self.spaces.active else {
             return;
         };
+        let count = self.tabs_in(space, cx);
+        let tabs: Vec<usize> = (index.saturating_add(1)..count).collect();
+        self.close_tab_list(space, tabs, window, cx);
+    }
+
+    /// Close every tab in the active space except `index`.
+    pub(in crate::workspace) fn close_other_tabs(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(space) = self.spaces.active else {
+            return;
+        };
+        let count = self.tabs_in(space, cx);
+        let tabs: Vec<usize> = (0..count).filter(|tab| *tab != index).collect();
+        self.close_tab_list(space, tabs, window, cx);
+    }
+
+    /// Close the closable tabs in `tabs`, asking once when any tab holds unsaved edits or a
+    /// running job.
+    fn close_tab_list(
+        &mut self,
+        space: usize,
+        tabs: Vec<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let count = self.tabs_in(space, cx);
+        let mut tabs: Vec<usize> = tabs.into_iter().filter(|index| *index < count).collect();
+        tabs.sort_unstable();
+        tabs.dedup();
+        // A note space's document tab is permanent.
+        tabs.retain(|index| {
+            self.spaces
+                .set
+                .read(cx)
+                .get(space)
+                .and_then(|entry| entry.tabs.get(*index))
+                .is_some_and(|tab| !tab.contains_document())
+        });
+        if tabs.is_empty() {
+            return;
+        }
+        self.close_tabs_impl(space, tabs, false, window, cx);
+    }
+
+    fn close_tabs_impl(
+        &mut self,
+        space: usize,
+        tabs: Vec<usize>,
+        force: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if tabs.is_empty() {
+            return;
+        }
+        if !force {
+            let (dirty, running_job) = {
+                let spaces = self.spaces.set.read(cx);
+                let Some(entry) = spaces.get(space) else {
+                    return;
+                };
+                let mut dirty = false;
+                let mut running_job = false;
+                for index in &tabs {
+                    let Some(tab) = entry.tabs.get(*index) else {
+                        continue;
+                    };
+                    dirty |= tab.panes().iter().any(|pane| pane_needs_discard(pane, cx));
+                    running_job |= tab.panes().iter().any(
+                        |pane| matches!(pane, Pane::Terminal(view) if view.read(cx).has_running_job()),
+                    );
+                }
+                (dirty, running_job)
+            };
+            if dirty || running_job {
+                self.overlays.confirm_discard = Some(PendingDiscard {
+                    space,
+                    tabs,
+                    pane: None,
+                    dirty,
+                    running_job,
+                });
+                cx.notify();
+                return;
+            }
+        }
+        // Close from the end: the indices before the one being removed do not shift.
+        for index in tabs.into_iter().rev() {
+            if index < self.tabs_in(space, cx) {
+                self.close_tab_impl(space, index, true, window, cx);
+            }
+        }
+    }
+
+    fn close_tab_impl(
+        &mut self,
+        space: usize,
+        index: usize,
+        force: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tab) = self
             .spaces
             .set
@@ -505,7 +626,7 @@ impl Workspace {
         if !force && (dirty || running_job) {
             self.overlays.confirm_discard = Some(PendingDiscard {
                 space,
-                tab: index,
+                tabs: vec![index],
                 pane: None,
                 dirty,
                 running_job,
@@ -514,6 +635,7 @@ impl Workspace {
             return;
         }
         self.clear_shared_selection(cx);
+        self.tabs.selected.clear();
         // A rename that outlived its tab would write into whichever tab takes its place.
         let renaming = self
             .tabs

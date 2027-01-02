@@ -8,10 +8,9 @@
 //! Sessions are `!Send`: a [`vt::Terminal`] belongs to the thread that created it
 //! and is never moved across threads.
 
-pub mod agent;
 pub mod capture;
 mod integration;
-mod marker_gate;
+pub mod marker_gate;
 pub mod pty;
 mod pump;
 pub mod session;

@@ -52,7 +52,7 @@ impl TerminalView {
                     path: target.path,
                     line: target.line,
                     column: target.column,
-                    remote: self.remote.as_ref().map(|host| host.alias.clone()),
+                    remote: self.remote.as_ref().map(|host| host.alias().to_owned()),
                 });
                 return;
             }

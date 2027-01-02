@@ -70,12 +70,11 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Run the remote terminal agent over stdio (used by SSH sessions)
+    /// Remote terminal agent daemon and stdio proxy (used by SSH sessions)
     #[command(hide = true)]
     Agent {
-        /// Speak the stdio framed protocol
-        #[arg(long)]
-        stdio: bool,
+        #[command(subcommand)]
+        command: AgentCommand,
     },
     /// Append text to a note in the running app
     Note {
@@ -111,6 +110,22 @@ enum Command {
         /// The cols the figures are drawn at
         #[arg(long, default_value_t = 80)]
         cols: u16,
+    },
+}
+
+#[derive(Subcommand)]
+enum AgentCommand {
+    /// Attach stdio to the host's agent daemon, starting it when missing
+    Connect {
+        /// Daemon socket path; defaults to the per-user runtime path
+        #[arg(long, value_name = "PATH")]
+        socket: Option<PathBuf>,
+    },
+    /// Run the persistent agent daemon
+    Daemon {
+        /// Daemon socket path; defaults to the per-user runtime path
+        #[arg(long, value_name = "PATH")]
+        socket: Option<PathBuf>,
     },
 }
 
@@ -173,13 +188,19 @@ fn main() -> ExitCode {
             ui::run(launch, started);
             ExitCode::SUCCESS
         }
-        Some(Command::Agent { stdio: _ }) => match term::agent::serve_stdio() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("voidterm agent: {error}");
-                ExitCode::FAILURE
+        Some(Command::Agent { command }) => {
+            let result = match command {
+                AgentCommand::Connect { socket } => ::remote::proxy::run_connect(socket),
+                AgentCommand::Daemon { socket } => ::remote::daemon::run_cli(socket),
+            };
+            match result {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("voidterm agent: {error}");
+                    ExitCode::FAILURE
+                }
             }
-        },
+        }
         Some(Command::Sessions { json }) => control::sessions(json),
         Some(Command::Run { session, command }) => control::run(session.as_deref(), &command),
         Some(Command::Last { session, json }) => control::last(session.as_deref(), json),

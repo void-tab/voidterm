@@ -94,11 +94,23 @@ impl Workspace {
             .active_tab(cx)
             .filter(|tab| !tab.contains_document())
             .map(|tab| tab.title(cx).to_string());
-        match tab_title {
+        let title = match tab_title {
             Some(tab) if tab != space_name => format!("{tab} — {space_name} — voidterm"),
             Some(tab) => format!("{tab} — voidterm"),
             None => format!("{space_name} — voidterm"),
+        };
+        let remote = self
+            .remote_project_context()
+            .map(|(_, _, host)| host)
+            .or_else(|| {
+                self.active_space_entry(cx)
+                    .and_then(SpaceEntry::remote_host)
+                    .map(str::to_owned)
+            });
+        if let Some(name) = remote {
+            return format!("[SSH: {name}] {title}");
         }
+        title
     }
 }
 
@@ -162,6 +174,8 @@ impl Render for Workspace {
         let banner = self.error_banner(cx);
         let menu = self.menu_overlay(cx);
         let remotes = self.remotes_overlay(cx);
+        let folder = self.remote_folder_overlay(window, cx);
+        let auth = self.auth_overlay(cx);
         let settings = self.settings_overlay(window, cx);
         let confirm_delete = self.delete_overlay(cx);
         let confirm_subnote_delete = self.delete_subnote_overlay(cx);
@@ -171,6 +185,7 @@ impl Render for Workspace {
         let file_prompt = self.file_prompt_overlay(window, cx);
         let code_save = self.code_save_overlay(window, cx);
         let code_conflict = self.code_conflict_overlay(cx);
+        let markdown_conflict = self.markdown_conflict_overlay(cx);
         let discard = self.discard_overlay(cx);
         let confirm_paste = self.confirm_paste_overlay(cx);
         let confirm_quit = self.confirm_quit_overlay(cx);
@@ -236,6 +251,8 @@ impl Render for Workspace {
         )
         .children(menu)
         .children(remotes)
+        .children(folder)
+        .children(auth)
         .children(settings)
         .children(confirm_delete)
         .children(confirm_subnote_delete)
@@ -245,6 +262,7 @@ impl Render for Workspace {
         .children(file_prompt)
         .children(code_save)
         .children(code_conflict)
+        .children(markdown_conflict)
         .children(discard)
         .children(confirm_paste)
         .children(confirm_quit)

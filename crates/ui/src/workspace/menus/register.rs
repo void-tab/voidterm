@@ -496,6 +496,26 @@ impl Workspace {
             },
         );
         self.register_core_command(
+            command_ids::core::TAB_CLOSE_OTHERS,
+            "Close other tabs",
+            IconName::X,
+            |workspace: &mut Workspace, invocation, window, cx| {
+                if let Some(index) = workspace.menu_tab_index(&invocation, cx) {
+                    workspace.close_other_tabs(index, window, cx);
+                }
+            },
+        );
+        self.register_core_command(
+            command_ids::core::TAB_CLOSE_RIGHT,
+            "Close tabs to the right",
+            IconName::X,
+            |workspace: &mut Workspace, invocation, window, cx| {
+                if let Some(index) = workspace.menu_tab_index(&invocation, cx) {
+                    workspace.close_tabs_to_right(index, window, cx);
+                }
+            },
+        );
+        self.register_core_command(
             command_ids::core::TAB_RENAME,
             "Rename tab",
             IconName::Pencil,

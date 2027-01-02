@@ -32,12 +32,13 @@ fn sort_projects(paths: &mut [PathBuf]) {
     });
 }
 
-fn project_entry(path: PathBuf) -> SwitcherProject {
+fn project_entry(path: PathBuf, remote: bool) -> SwitcherProject {
     let swatch = project_swatch(&path);
     SwitcherProject {
         name: project_name(&path),
         path,
         swatch,
+        remote,
     }
 }
 
@@ -88,6 +89,15 @@ impl Workspace {
                 projects.push(path.clone());
             }
         }
+        for record in &self.remote_projects_store.projects {
+            let id = RemoteId::stored(record.remote_id.clone());
+            let Ok(path) = crate::file_service::mirror_path(&id, &record.root) else {
+                continue;
+            };
+            if !is_archived(&path) && !projects.iter().any(|known| same_path(known, &path)) {
+                projects.push(path);
+            }
+        }
         sort_projects(&mut projects);
         let mut archived_projects: Vec<PathBuf> =
             archived.into_iter().filter(|path| path.is_dir()).collect();
@@ -124,6 +134,24 @@ impl Workspace {
                 listed.push(path.clone());
             }
         }
+        // Remembered remote projects are always first-class rows, even when they are
+        // not in the recent local-project list.
+        for record in &self.remote_projects_store.projects {
+            let id = RemoteId::stored(record.remote_id.clone());
+            let Ok(path) = crate::file_service::mirror_path(&id, &record.root) else {
+                continue;
+            };
+            if !is_archived(&path)
+                && self
+                    .switcher
+                    .projects
+                    .iter()
+                    .any(|known| same_path(known, &path))
+                && !listed.iter().any(|known| same_path(known, &path))
+            {
+                listed.push(path);
+            }
+        }
         sort_projects(&mut listed);
         let max_projects = PROJECT_ROW_LIMIT.saturating_sub(1);
         if listed.len() > max_projects {
@@ -137,7 +165,13 @@ impl Workspace {
             }
             listed.truncate(max_projects);
         }
-        let projects: Vec<SwitcherProject> = listed.into_iter().map(project_entry).collect();
+        let projects: Vec<SwitcherProject> = listed
+            .into_iter()
+            .map(|path| {
+                let remote = self.remote_project_for_root(&path).is_some();
+                project_entry(path, remote)
+            })
+            .collect();
         let mut all_paths: Vec<PathBuf> = self
             .switcher
             .projects
@@ -150,13 +184,22 @@ impl Workspace {
             .cloned()
             .collect();
         sort_projects(&mut all_paths);
-        let all = all_paths.into_iter().map(project_entry).collect();
+        let all = all_paths
+            .into_iter()
+            .map(|path| {
+                let remote = self.remote_project_for_root(&path).is_some();
+                project_entry(path, remote)
+            })
+            .collect();
         let archived = self
             .switcher
             .archived
             .iter()
             .cloned()
-            .map(project_entry)
+            .map(|path| {
+                let remote = self.remote_project_for_root(&path).is_some();
+                project_entry(path, remote)
+            })
             .collect();
         SwitcherProps {
             terminal_active: self.project.is_none(),

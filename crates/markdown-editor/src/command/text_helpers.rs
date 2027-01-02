@@ -109,12 +109,25 @@ fn join_leaves(
             tx.replace_text(first, at..at, moved)?;
             Ok(caret(BlockPosition::new(first, at)))
         }
-        // A code block next door: step into it, never delete it.
+        // A code block next door: step into it, never merge text into it. An
+        // empty paragraph on the paragraph side is a newline that can go, so
+        // Backspace/Delete removes it instead of leaving a line that cannot be
+        // deleted.
         (None, Some(_)) if doc.plain(first).is_some() => {
+            let remove = is_empty_paragraph(doc, second) && doc.parent(first) == doc.parent(second);
             let len = doc.leaf_len(first).unwrap_or(0);
+            if remove {
+                tx.remove_block(second)?;
+            }
             Ok(caret(BlockPosition::new(first, len)))
         }
-        (Some(_), None) if doc.plain(second).is_some() => Ok(caret(BlockPosition::new(second, 0))),
+        (Some(_), None) if doc.plain(second).is_some() => {
+            let remove = is_empty_paragraph(doc, first) && doc.parent(first) == doc.parent(second);
+            if remove {
+                tx.remove_block(first)?;
+            }
+            Ok(caret(BlockPosition::new(second, 0)))
+        }
         // The neighbour is an atom: remove it.
         _ => {
             let other = if forward { second } else { first };
@@ -122,6 +135,12 @@ fn join_leaves(
             Ok(caret(pos))
         }
     }
+}
+
+/// Whether `id` is an empty paragraph: the editable line between blocks.
+pub(super) fn is_empty_paragraph(doc: &crate::document::EditorDocument, id: BlockId) -> bool {
+    doc.kind(id) == Some(&BlockKindData::Paragraph)
+        && doc.inline(id).is_some_and(|inline| inline.is_empty())
 }
 
 /// The inline content of a parsed paragraph block, when it is one.

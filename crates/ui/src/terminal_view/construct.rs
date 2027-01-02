@@ -7,7 +7,7 @@ use super::*;
 struct SessionParts {
     session: Session,
     process_name: String,
-    remote: Option<RemoteHost>,
+    remote: Option<Remote>,
     reverse: bool,
     spawn_cwd: Option<PathBuf>,
 }
@@ -134,15 +134,16 @@ impl TerminalView {
     /// fallible PTY/ssh spawn happens here and the view is assembled in [`Self::new_remote`].
     pub(crate) fn prepare_remote(
         program: &str,
-        host: &RemoteHost,
+        remote: &Remote,
         socket: &Path,
         first: bool,
         _window: &mut Window,
         cx: &App,
-    ) -> Result<RemotePane, term::PtyError> {
+    ) -> Result<RemotePane, String> {
         let (font, font_size, cell, size) = pane_metrics(cx);
-        let command = crate::ssh::remote_command(program, host, socket, first);
-        let session = LocalSession::spawn_command(command, size, super::scrollback_lines())?;
+        let command = crate::ssh::remote_command(program, remote, socket, first)?;
+        let session = LocalSession::spawn_command(command, size, super::scrollback_lines())
+            .map_err(|error| error.to_string())?;
         Ok(RemotePane {
             session,
             font,
@@ -151,14 +152,22 @@ impl TerminalView {
         })
     }
 
-    /// Open one remote PTY through the host's multiplexing agent.
-    pub(crate) fn prepare_remote_agent(
-        agent: &crate::ssh_agent::AgentClient,
+    /// Open one remote PTY through the agent, starting in `cwd` when the space names one.
+    pub(crate) fn prepare_remote_agent_at(
+        agent: &::remote::AgentClient,
+        cwd: Option<&str>,
         _window: &mut Window,
         cx: &App,
     ) -> Result<AgentPane, String> {
         let (font, font_size, cell, size) = pane_metrics(cx);
-        let channels = agent.open_pane(size);
+        let request = ::remote::protocol::OpenRequest {
+            rows: size.rows,
+            cols: size.cols,
+            cwd: cwd.unwrap_or("").to_owned(),
+            origin_token: String::new(),
+            env: Vec::new(),
+        };
+        let channels = agent.open_pane_with(request);
         let mut session = StreamSession::new_with_wake(
             channels.from_peer,
             channels.to_peer,
@@ -180,7 +189,7 @@ impl TerminalView {
     /// A remote tab attached to the host's multiplexing agent.
     pub(crate) fn new_remote_agent(
         pane: AgentPane,
-        host: &RemoteHost,
+        remote: &Remote,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -193,8 +202,8 @@ impl TerminalView {
         Self::from_session(
             SessionParts {
                 session: Session::stream(session),
-                process_name: host.alias.clone(),
-                remote: Some(host.clone()),
+                process_name: remote.name.clone(),
+                remote: Some(remote.clone()),
                 reverse: false,
                 spawn_cwd: None,
             },
@@ -213,7 +222,7 @@ impl TerminalView {
     /// and the kernel propagates resize.
     pub(crate) fn new_remote(
         pane: RemotePane,
-        host: &RemoteHost,
+        remote: &Remote,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -226,8 +235,8 @@ impl TerminalView {
         Self::from_session(
             SessionParts {
                 session: Session::local(session),
-                process_name: host.alias.clone(),
-                remote: Some(host.clone()),
+                process_name: remote.name.clone(),
+                remote: Some(remote.clone()),
                 reverse: false,
                 spawn_cwd: None,
             },

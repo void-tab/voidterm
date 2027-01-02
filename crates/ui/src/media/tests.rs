@@ -1,6 +1,7 @@
 //! Unit tests for media kind detection, zoom and pan geometry, and pixel resampling.
 
 use super::*;
+use std::path::Path;
 
 fn viewport() -> Bounds<Pixels> {
     Bounds::new(point(px(0.0), px(0.0)), size(px(800.0), px(600.0)))

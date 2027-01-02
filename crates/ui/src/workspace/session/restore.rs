@@ -740,8 +740,15 @@ impl Workspace {
                 // not the code editor the session was written from.
                 if crate::markdown_view::is_markdown_file(path) {
                     let subnote = self.subnote_at_path(path, cx);
+                    let service = Arc::clone(&self.file_service);
                     let view = cx.new(|cx| {
-                        crate::markdown_view::MarkdownView::new(path.clone(), text, window, cx)
+                        crate::markdown_view::MarkdownView::new_with_service(
+                            path.clone(),
+                            text,
+                            service,
+                            window,
+                            cx,
+                        )
                     });
                     if let Some(note) = subnote {
                         let name = SharedString::from(note.name);

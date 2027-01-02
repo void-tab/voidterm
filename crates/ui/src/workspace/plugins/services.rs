@@ -373,15 +373,15 @@ impl Workspace {
             .ok_or_else(|| format!("unknown terminal `{id}`"))?;
         let view = terminal.read(cx);
         if let Some(alias) = view.remote_host() {
-            let host = self
+            let remote = self
                 .remotes
                 .iter()
-                .find(|candidate| candidate.alias == alias)
+                .find(|candidate| candidate.alias() == alias)
                 .cloned()
-                .unwrap_or_else(|| crate::ssh::RemoteHost::new(alias));
-            let socket = crate::ssh::control_socket(&host.alias);
+                .unwrap_or_else(|| crate::ssh::Remote::ssh_config(alias));
+            let socket = crate::ssh::control_socket(&remote.id);
             let first = !socket.exists();
-            let command = crate::ssh::remote_command(&self.ssh_program, &host, &socket, first);
+            let command = crate::ssh::remote_command(&self.ssh_program, &remote, &socket, first)?;
             return Ok(crate::plugin_transfers::TransferSession::remote(command));
         }
         let cwd = view.cwd().map(std::path::PathBuf::from);

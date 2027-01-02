@@ -609,6 +609,13 @@ fn a_file_changed_on_disk_is_not_written_over() {
         saved, "echo elsewhere\n",
         "an explicit save wrote over the other change"
     );
+    assert!(
+        workspace.read_with(&cx, |workspace, _| workspace
+            .overlays
+            .code_conflict
+            .is_some()),
+        "the conflicting save did not warn the user"
+    );
 }
 
 #[test]
@@ -942,6 +949,297 @@ fn closing_an_edited_untitled_tab_asks_before_discarding() {
     );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reopening_an_open_markdown_file_focuses_its_tab() {
+    if gpui_kit::platform::current_headless_renderer()
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        eprintln!("no headless renderer; skipping the window render");
+        return;
+    }
+
+    let dir = temp_project("voidterm-window", "markdown-reopen", PROJECT_FILES);
+    let file = dir.join("note.md");
+    fs::write(&file, "# Title\n\nbody\n").expect("the file");
+    let mut cx = headless_context();
+    let (handle, workspace) = project_window(&mut cx, &dir);
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_code_file(file.clone(), window, cx);
+        });
+    })
+    .expect("open the file");
+    cx.run_until_parked();
+    let (tab_index, count) = workspace.read_with(&cx, |workspace, cx| {
+        let entry = workspace.spaces.set.read(cx).get(0).expect("a space");
+        (workspace.active_tab_of(0, cx), entry.tabs.len())
+    });
+
+    // Leave the file's tab for a new terminal tab, then open the same file again.
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| workspace.new_tab(window, cx));
+    })
+    .expect("new tab");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_code_file(file.clone(), window, cx);
+        });
+    })
+    .expect("reopen the file");
+    cx.run_until_parked();
+
+    workspace.read_with(&cx, |workspace, cx| {
+        let entry = workspace.spaces.set.read(cx).get(0).expect("a space");
+        assert_eq!(
+            entry.tabs.len(),
+            count + 1,
+            "reopening the file opened a second tab for it"
+        );
+        assert_eq!(
+            workspace.active_tab_of(0, cx),
+            tab_index,
+            "reopening the file did not bring its tab back"
+        );
+        assert!(entry.tabs[tab_index].is_markdown());
+    });
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_clean_file_reloads_from_disk_without_changing_tabs() {
+    if gpui_kit::platform::current_headless_renderer()
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        eprintln!("no headless renderer; skipping the window render");
+        return;
+    }
+
+    let dir = temp_project("voidterm-window", "reload-clean", PROJECT_FILES);
+    let code = dir.join("payload.sh");
+    let markdown = dir.join("note.md");
+    fs::write(&code, "echo one\n").expect("the code file");
+    fs::write(&markdown, "# One\n\nbody\n").expect("the markdown file");
+    let (mut cx, handle, workspace) = code_window(&dir, &code);
+    let code_view = workspace.read_with(&cx, |workspace, cx| {
+        workspace.spaces.set.read(cx).get(0).expect("a space").tabs[workspace.active_tab_of(0, cx)]
+            .code_view()
+            .expect("a code view")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            let code_tab = workspace.active_tab_of(0, cx);
+            workspace.pin_tab(code_tab, cx);
+            workspace.open_code_file(markdown.clone(), window, cx);
+        });
+    })
+    .expect("open the markdown file");
+    cx.run_until_parked();
+    let markdown_view = workspace.read_with(&cx, |workspace, cx| {
+        workspace.spaces.set.read(cx).get(0).expect("a space").tabs[workspace.active_tab_of(0, cx)]
+            .markdown_view()
+            .expect("a markdown view")
+    });
+
+    // Both files change on disk while the window is watching; neither tab is edited.
+    fs::write(&code, "echo two\n").expect("changed code file");
+    fs::write(&markdown, "# Two\n\nchanged\n").expect("changed markdown file");
+    workspace.update(&mut cx, |workspace, cx| {
+        workspace.sync_code_disk_conflicts(cx);
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        code_view.read_with(&cx, |view, cx| view.text(cx)),
+        "echo two\n",
+        "the clean code file did not reload"
+    );
+    assert!(
+        markdown_view
+            .read_with(&cx, |view, cx| view.state.read(cx).source())
+            .contains("# Two"),
+        "the clean markdown file did not reload"
+    );
+    assert!(
+        workspace.read_with(&cx, |workspace, _cx| workspace
+            .overlays
+            .markdown_conflict
+            .is_none()),
+        "a clean reload raised a conflict warning"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_markdown_conflict_warns_and_overwrites_when_confirmed() {
+    if gpui_kit::platform::current_headless_renderer()
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        eprintln!("no headless renderer; skipping the window render");
+        return;
+    }
+
+    let dir = temp_project(
+        "voidterm-window",
+        "markdown-conflict-warning",
+        PROJECT_FILES,
+    );
+    let file = dir.join("note.md");
+    fs::write(&file, "# Title\n\nbody\n").expect("the file");
+    let mut cx = headless_context();
+    let (handle, workspace) = project_window(&mut cx, &dir);
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_code_file(file.clone(), window, cx);
+        });
+    })
+    .expect("open the file");
+    cx.run_until_parked();
+    let markdown = workspace.read_with(&cx, |workspace, cx| {
+        workspace.spaces.set.read(cx).get(0).expect("a space").tabs[workspace.active_tab_of(0, cx)]
+            .markdown_view()
+            .expect("the markdown view")
+    });
+
+    // Edit locally, then another program writes the same file before the write lands.
+    cx.update_window(handle, |_, _window, cx| {
+        workspace.update(cx, |_workspace, cx| {
+            markdown.update(cx, |view, cx| {
+                view.state.update(cx, |state, cx| {
+                    assert!(state.insert_line_at_start(cx));
+                });
+            });
+        });
+    })
+    .expect("edit the markdown");
+    cx.run_until_parked();
+    fs::write(&file, "# Outside change\n\nother\n").expect("external write");
+    cx.advance_clock(std::time::Duration::from_millis(320));
+    cx.run_until_parked();
+    assert!(
+        workspace.read_with(&cx, |workspace, _cx| workspace
+            .overlays
+            .markdown_conflict
+            .as_ref()
+            .is_some_and(|view| view == &markdown)),
+        "a conflicting Markdown save did not warn"
+    );
+
+    // Confirming Overwrite writes the local edits over the external version.
+    cx.update_window(handle, |_, _window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.overlays.markdown_conflict = None;
+            markdown.update(cx, |view, cx| view.overwrite_conflict(cx));
+        });
+    })
+    .expect("overwrite the conflict");
+    cx.run_until_parked();
+    let written = fs::read_to_string(&file).expect("the file");
+    assert!(
+        written.contains("# Title") && !written.contains("Outside change"),
+        "Overwrite did not replace the external change: {written:?}"
+    );
+    assert!(
+        !markdown.read_with(&cx, |view, _| view.has_conflict()),
+        "the conflict stayed set after Overwrite"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn shift_selected_tabs_close_together() {
+    if gpui_kit::platform::current_headless_renderer()
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        eprintln!("no headless renderer; skipping the window render");
+        return;
+    }
+
+    let dir = temp_project("voidterm-window", "tab-multi-close", PROJECT_FILES);
+    let first = dir.join("first.md");
+    let second = dir.join("second.md");
+    fs::write(&first, "one\n").expect("first file");
+    fs::write(&second, "two\n").expect("second file");
+    let mut cx = headless_context();
+    let (handle, workspace) = project_window(&mut cx, &dir);
+    cx.run_until_parked();
+
+    // Pin the first file so the second opens in a tab of its own.
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_code_file(first.clone(), window, cx);
+        });
+    })
+    .expect("open the first file");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            let index = workspace.active_tab_of(0, cx);
+            workspace.pin_tab(index, cx);
+            workspace.open_code_file(second.clone(), window, cx);
+        });
+    })
+    .expect("open the second file");
+    cx.run_until_parked();
+
+    let (tab1, tab2, before) = workspace.read_with(&cx, |workspace, cx| {
+        let entry = workspace.spaces.set.read(cx).get(0).expect("a space");
+        let tabs: Vec<usize> = entry
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| tab.is_markdown())
+            .map(|(index, _)| index)
+            .collect();
+        (tabs[0], tabs[1], entry.tabs.len())
+    });
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.select_tab(tab1, window, cx);
+            workspace.shift_tab_click(tab2, window, cx);
+        });
+    })
+    .expect("select the range");
+    assert_eq!(
+        workspace.read_with(&cx, |workspace, cx| workspace.selected_tabs(cx)),
+        vec![tab1, tab2],
+        "Shift-clicking did not select both file tabs"
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| workspace.close_tab(tab2, window, cx));
+    })
+    .expect("close selected tabs");
+    workspace.read_with(&cx, |workspace, cx| {
+        assert_eq!(
+            workspace.tabs_in(0, cx),
+            before - 2,
+            "closing the selection did not close both tabs"
+        );
+        assert!(workspace.selected_tabs(cx).is_empty());
+        assert!(
+            workspace.spaces.set.read(cx).get(0).expect("a space").tabs[0].is_document(),
+            "the permanent document tab was closed"
+        );
+    });
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

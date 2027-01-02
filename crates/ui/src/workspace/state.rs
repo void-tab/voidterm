@@ -8,6 +8,8 @@ pub(super) type WindowCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 pub(super) type PickCallback = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 /// A settings section selection callback.
 pub(super) type SectionCallback = Rc<dyn Fn(SettingsSection, &mut Window, &mut App)>;
+/// A settings callback targeting one remote.
+pub(super) type RemoteCallback = Rc<dyn Fn(RemoteId, &mut Window, &mut App)>;
 /// A settings appearance selection callback.
 pub(super) type AppearanceCallback = Rc<dyn Fn(Appearance, &mut Window, &mut App)>;
 /// A theme card pick callback.
@@ -58,6 +60,52 @@ pub(super) struct Menu {
 }
 
 /// The global settings dialog, open over the window until saved or cancelled.
+/// The add/edit form on the Remotes settings page.
+pub(super) struct RemoteFormState {
+    /// The stored remote being edited, if any.
+    pub(super) editing: Option<String>,
+    pub(super) name: Entity<InputState>,
+    pub(super) host: Entity<InputState>,
+    pub(super) user: Entity<InputState>,
+    pub(super) port: Entity<InputState>,
+    pub(super) identity_file: Entity<InputState>,
+    pub(super) proxy_jump: Entity<InputState>,
+    pub(super) ssh_args: Entity<InputState>,
+    pub(super) error: Option<SharedString>,
+}
+
+/// Why the authentication overlay was opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum AuthIntent {
+    OpenRemoteFolder,
+    OpenRemoteProject { root: String, create_missing: bool },
+}
+
+/// The temporary terminal overlay that authenticates one remote's control master.
+pub(super) struct AuthOverlay {
+    pub(super) remote_id: RemoteId,
+    pub(super) name: String,
+    pub(super) target: String,
+    pub(super) socket: PathBuf,
+    pub(super) terminal: Entity<TerminalView>,
+    pub(super) pending: AuthIntent,
+    pub(super) error: Option<SharedString>,
+}
+
+/// The remote folder browser opened from the remote picker.
+#[derive(Clone)]
+pub(super) struct RemoteFolderBrowser {
+    pub(super) remote_id: RemoteId,
+    pub(super) name: String,
+    pub(super) path: String,
+    pub(super) entries: Vec<(String, String)>,
+    /// Recent projects on this host: display name and remote root.
+    pub(super) recent: Vec<(String, String)>,
+    pub(super) loading: bool,
+    pub(super) error: Option<SharedString>,
+    pub(super) retries: u8,
+}
+
 pub(super) struct SettingsPanel {
     pub(super) section: SettingsSection,
     pub(super) projects_dir: Entity<InputState>,
@@ -89,6 +137,8 @@ pub(super) struct SettingsPanel {
     pub(super) new_variable_kind: plugin::variables::VariableKind,
     /// Why the last variable could not be added.
     pub(super) variable_error: Option<SharedString>,
+    /// The Remotes page's add/edit form.
+    pub(super) remote_form: RemoteFormState,
     pub(super) _opacity_change: Subscription,
     pub(super) _font_size_change: Subscription,
     pub(super) _input_change: Subscription,
@@ -143,6 +193,8 @@ impl SettingsSection {
 pub(super) struct NewProjectDialog {
     pub(super) input: Entity<InputState>,
     pub(super) error: Option<SharedString>,
+    /// The remote host to create the project on; `None` is a local folder.
+    pub(super) remote: Option<RemoteId>,
     pub(super) _events: Subscription,
 }
 
@@ -304,11 +356,12 @@ pub(super) struct PendingPaste {
     pub(super) lines: usize,
 }
 
-/// A close waiting on the discard confirmation: a whole tab, or one pane in it.
+/// A close waiting on the discard confirmation: one or more tabs, or one pane in one tab.
 pub(super) struct PendingDiscard {
     pub(super) space: usize,
-    pub(super) tab: usize,
-    /// The pane's path in the tab's split tree; `None` closes the whole tab.
+    /// The tabs to close. One tab except when a multi-tab selection was closed together.
+    pub(super) tabs: Vec<usize>,
+    /// The pane's path in the tab's split tree; `None` closes the whole tab(s).
     pub(super) pane: Option<Vec<usize>>,
     /// Closing would discard unsaved edits.
     pub(super) dirty: bool,
@@ -346,6 +399,9 @@ pub(super) struct OverlayState {
     /// The code buffer whose save hit a file that changed on disk, awaiting the user's
     /// choice to overwrite or cancel.
     pub(super) code_conflict: Option<Entity<crate::code_view::CodeView>>,
+    /// The Markdown file whose write hit a file that changed on disk while edits were
+    /// pending, awaiting the user's choice to overwrite, reload, or cancel.
+    pub(super) markdown_conflict: Option<Entity<crate::markdown_view::MarkdownView>>,
     /// A close of an untitled buffer with edits, awaiting confirmation.
     pub(super) confirm_discard: Option<PendingDiscard>,
     /// Multi-line paste into a program without bracketed paste.
@@ -376,6 +432,12 @@ pub(super) struct OverlayState {
     /// The unconnected-host dropdown's anchor, when open. It floats over the window; no
     /// host rows are appended to the sidebar.
     pub(super) remotes_menu: Option<Point<Pixels>>,
+    /// Whether the remotes menu lists heuristic-hidden hosts.
+    pub(super) remotes_show_hidden: bool,
+    /// The temporary SSH terminal establishing a missing control master.
+    pub(super) auth: Option<AuthOverlay>,
+    /// The remote directory browser opened from the remote picker.
+    pub(super) remote_folder: Option<RemoteFolderBrowser>,
     pub(super) error: Option<SharedString>,
 }
 
@@ -408,6 +470,8 @@ pub(super) struct DocumentState {
     /// Which remote tree read is current: a listing that lands after a newer read
     /// is dropped.
     pub(super) remote_tree_request: u64,
+    /// Which remote folder listing is current.
+    pub(super) remote_folder_request: u64,
     /// Which tree name prompt is current: a result that lands after another prompt
     /// opened is dropped from the prompt.
     pub(super) tree_prompt_request: u64,
@@ -464,6 +528,9 @@ pub(super) struct TabState {
     pub(super) drop_mark: Option<DropMark>,
     /// The space row a dragged pane is over, when it would move there.
     pub(super) pane_space_target: Option<usize>,
+    /// The tabs selected together in the active space's strip, for bulk actions such as
+    /// closing several tabs at once.
+    pub(super) selected: HashSet<usize>,
     /// The tab being dragged: a tab let go of outside the window opens a window of its
     /// own.
     pub(super) dragging: Option<DraggedTab>,
@@ -526,18 +593,30 @@ pub(crate) struct Workspace {
     pub(super) settings: Settings,
     /// The spaces and per-window tab selection.
     pub(super) spaces: SpaceState,
-    /// SSH hosts from `~/.ssh/config`, listed under Remotes.
-    pub(super) remotes: Vec<RemoteHost>,
-    /// Multiplexing agent connections per connected host.
-    pub(super) ssh_agents: HashMap<String, Rc<crate::ssh_agent::AgentClient>>,
-    /// Hosts whose agent is starting on the background executor.
-    pub(super) ssh_agents_connecting: HashSet<String>,
-    /// Hosts whose agent could not start; warm tabs fall back to direct SSH.
-    pub(super) ssh_agent_unavailable: HashSet<String>,
+    /// The effective remote catalog.
+    pub(super) remotes: Vec<Remote>,
+    /// The stored remotes and SSH-config overrides read from `remotes.toml`.
+    pub(super) remotes_store: crate::ssh::RemotesStore,
+    /// The `remotes.toml` path this window reads and writes.
+    pub(super) remotes_store_path: PathBuf,
+    /// The SSH config path this window reads.
+    pub(super) remotes_config_path: PathBuf,
+    /// Remote file mirrors, etags and conditional saves.
+    pub(super) file_service: Arc<crate::file_service::FileService>,
+    /// Remembered remote projects for the picker and recent lists.
+    pub(super) remote_projects_store: crate::ssh::RemoteProjectsStore,
+    /// The `remote-projects.toml` path.
+    pub(super) remote_projects_path: PathBuf,
+    /// Multiplexing agent connections per catalog remote.
+    pub(super) ssh_agents: HashMap<RemoteId, Rc<::remote::AgentClient>>,
+    /// Remotes whose agent is starting on the background executor.
+    pub(super) ssh_agents_connecting: HashSet<RemoteId>,
+    /// Remotes whose agent failed to start, and when to try again.
+    pub(super) ssh_agent_retry_at: HashMap<RemoteId, std::time::Instant>,
     /// Menus, prompts, dialogs, and transient errors.
     pub(super) overlays: OverlayState,
-    /// Control sockets this window created, by host alias, for `ssh -O exit` on quit.
-    pub(super) ssh_sockets: HashMap<String, PathBuf>,
+    /// Control sockets this window created, keyed by remote id, for `ssh -O exit` on quit.
+    pub(super) ssh_sockets: HashMap<RemoteId, crate::ssh::ControlSocket>,
     /// The SSH client to run. Tests substitute a script here; production uses `ssh`.
     pub(super) ssh_program: String,
     /// The title last written to the OS window, so unchanged frames do not reset it.

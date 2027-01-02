@@ -38,7 +38,7 @@ enum State {
 ///
 /// State is kept across calls so a marker split across reads is still handled.
 #[derive(Debug, Default)]
-pub(crate) struct MarkerGate {
+pub struct MarkerGate {
     state: State,
     buf: Vec<u8>,
     header: usize,
@@ -48,7 +48,7 @@ pub(crate) struct MarkerGate {
 
 impl MarkerGate {
     /// A gate that accepts only markers carrying `nonce`'s tag. `None` accepts no markers.
-    pub(crate) fn new(nonce: Option<String>) -> Self {
+    pub fn new(nonce: Option<String>) -> Self {
         let nonce = nonce.map(|nonce| {
             let mut token = NONCE_KEY.to_vec();
             token.extend_from_slice(nonce.as_bytes());
@@ -68,7 +68,7 @@ impl MarkerGate {
     }
 
     /// Filter `input`, appending only trusted markers and all non-marker bytes to `out`.
-    pub(crate) fn filter(&mut self, input: &[u8], out: &mut Vec<u8>) {
+    pub fn filter(&mut self, input: &[u8], out: &mut Vec<u8>) {
         let mut index = 0;
         while index < input.len() {
             match self.state {

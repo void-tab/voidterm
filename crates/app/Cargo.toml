@@ -19,6 +19,7 @@ profiling = ["ui/profiling"]
 clap.workspace = true
 fsutil.workspace = true
 plugin.workspace = true
+remote.workspace = true
 serde_json.workspace = true
 term.workspace = true
 ui.workspace = true

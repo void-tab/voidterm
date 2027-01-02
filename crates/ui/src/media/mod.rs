@@ -23,7 +23,7 @@ mod video_ops;
 use paint::*;
 
 use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -50,51 +50,7 @@ use image_doc::{
 };
 use video::{FrameStream, VideoMeta};
 
-/// Image extensions the media tab opens.
-const IMAGE_EXTENSIONS: &[&str] = &[
-    "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "ico", "avif", "pnm", "pbm", "pgm",
-    "ppm", "pam", "qoi", "tga", "hdr", "exr", "ff",
-];
-
-/// Video extensions the media tab opens (decoding is up to the installed ffmpeg).
-const VIDEO_EXTENSIONS: &[&str] = &[
-    "mp4", "m4v", "mov", "webm", "mkv", "avi", "ogv", "mpg", "mpeg", "3gp", "flv", "wmv",
-];
-
-/// Audio extensions the media tab opens (decoding is up to the installed ffmpeg).
-const AUDIO_EXTENSIONS: &[&str] = &[
-    "mp3", "wav", "flac", "ogg", "oga", "opus", "m4a", "aac", "wma", "aiff", "aif", "amr",
-];
-
-/// How the viewer presents a file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MediaKind {
-    Image,
-    Svg,
-    Video,
-    Audio,
-}
-
-/// The media kind of `path`, when the viewer owns its extension.
-pub(crate) fn media_kind(path: &Path) -> Option<MediaKind> {
-    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-    if IMAGE_EXTENSIONS.contains(&extension.as_str()) {
-        Some(MediaKind::Image)
-    } else if extension == "svg" {
-        Some(MediaKind::Svg)
-    } else if VIDEO_EXTENSIONS.contains(&extension.as_str()) {
-        Some(MediaKind::Video)
-    } else if AUDIO_EXTENSIONS.contains(&extension.as_str()) {
-        Some(MediaKind::Audio)
-    } else {
-        None
-    }
-}
-
-/// Whether `path` opens in the media viewer rather than the text editor.
-pub(crate) fn is_media_file(path: &Path) -> bool {
-    media_kind(path).is_some()
-}
+pub(crate) use workspace_fs::{MediaKind, is_media_file, media_kind};
 
 /// What a media tab tells the workspace.
 pub(crate) enum MediaViewEvent {
@@ -368,6 +324,7 @@ struct VideoState {
 /// A media file open in a tab.
 pub(crate) struct MediaView {
     pub(crate) path: PathBuf,
+    service: Arc<crate::file_service::FileService>,
     id: EntityId,
     preview: bool,
     focus: FocusHandle,

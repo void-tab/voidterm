@@ -135,16 +135,34 @@ pub struct StartupConfig {
     pub shared: bool,
 }
 
+/// Where a project's working tree lives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProjectOrigin {
+    /// A directory on the local machine.
+    Local,
+    /// A remote directory mirrored into the local cache.
+    Remote {
+        remote: crate::ssh::RemoteId,
+        remote_root: String,
+        mirror_root: PathBuf,
+    },
+}
+
 /// One project: the directory the user works in, and the folder holding voidterm's data.
 #[derive(Clone, Debug)]
 pub struct Project {
     /// The directory the user works in. That is the project.
     pub root: PathBuf,
-    /// Where voidterm keeps the project's data: the notes, the config, the metadata.
+    /// Where voidterm keeps the project's data: the config, metadata, and local state.
     ///
     /// The global projects folder by default; `voidterm/` inside the working directory when
     /// the user asks for the data to sit beside the work.
     pub data_dir: PathBuf,
+    /// Where the project's Markdown notes live: `data_dir` locally, the mirror root for
+    /// a remote project whose notes are working-tree files.
+    notes_root: PathBuf,
+    /// Whether the working tree is local or a remote mirror.
+    pub origin: ProjectOrigin,
     pub name: String,
     ignore: Vec<String>,
     spaces: Vec<Space>,

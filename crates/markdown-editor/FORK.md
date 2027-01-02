@@ -37,6 +37,14 @@ Changes on top of upstream 0.6.0 (keep this list current):
   fences with the body, and
   Backspace/Delete remove the block. A selected block keeps its fence revealed
   so the selection stays visible.
+- Editing across code block edges follows source-line motion: Up/Down from a
+  neighbouring block lands on the closing/opening fence first, Left/Right
+  enter the adjacent fence from the code body and leave a fence at its outer
+  edge into the neighbouring block, and Backspace on the opening fence /
+  Delete on the closing fence leave the fence the same way. An empty
+  paragraph directly above or below a code block is a removable newline:
+  Backspace/Delete deletes that paragraph instead of stepping into the code,
+  and Backspace below the block leaves the caret on the closing fence line.
 - While a code block is revealed it is drawn as plain source lines: no code
   surface (background, border, vertical padding) and no language badge, so it
   reads as text between its fences. It keeps the mono font and syntax colours

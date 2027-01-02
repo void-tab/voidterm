@@ -6,7 +6,7 @@ members = ["crates/*", "xtask"]
 exclude = ["crates/gpui-base"]
 
 [workspace.package]
-version = "0.10.1"
+version = "0.10.6"
 edition = "2024"
 rust-version = "1.100"
 publish = false
@@ -44,15 +44,17 @@ ulid = "3"
 
 # Path dependencies carry the workspace version so cargo-deny's wildcard ban
 # (`deny.toml`) stays meaningful for external dependencies.
-fsutil = { path = "crates/fsutil", version = "0.10.1" }
-term = { path = "crates/term", version = "0.10.1" }
-net = { path = "crates/net", version = "0.10.1" }
-plugin = { path = "crates/plugin", version = "0.10.1" }
-plugin-host = { path = "crates/plugin-host", version = "0.10.1" }
-plugin-runtime = { path = "crates/plugin-runtime", version = "0.10.1" }
-vtsys = { path = "crates/vtsys", version = "0.10.1" }
-vt = { path = "crates/vt", version = "0.10.1" }
-ui = { path = "crates/ui", version = "0.10.1" }
+fsutil = { path = "crates/fsutil", version = "0.10.6" }
+remote = { path = "crates/remote", version = "0.10.6" }
+workspace-fs = { path = "crates/workspace-fs", version = "0.10.6" }
+term = { path = "crates/term", version = "0.10.6" }
+net = { path = "crates/net", version = "0.10.6" }
+plugin = { path = "crates/plugin", version = "0.10.6" }
+plugin-host = { path = "crates/plugin-host", version = "0.10.6" }
+plugin-runtime = { path = "crates/plugin-runtime", version = "0.10.6" }
+vtsys = { path = "crates/vtsys", version = "0.10.6" }
+vt = { path = "crates/vt", version = "0.10.6" }
+ui = { path = "crates/ui", version = "0.10.6" }
 
 # Decoding and resizing a large image is CPU-bound; unoptimized dependency code
 # turns a picture open into a multi-second loading screen in debug builds.

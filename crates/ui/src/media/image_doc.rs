@@ -282,13 +282,15 @@ pub(crate) fn encode(image: &RgbaImage, format: ImageFormat) -> Result<Vec<u8>, 
 /// Returns the full-resolution pixels that were written, so the editor can adopt them
 /// as its new clean source. A file that moved underneath is not overwritten.
 pub(crate) fn save(
+    service: &crate::file_service::FileService,
     path: &Path,
     source: &RgbaImage,
     adjustments: &Adjustments,
     format: ImageFormat,
     expected_stamp: Option<Stamp>,
 ) -> Result<RgbaImage, String> {
-    if stamp_of(path) != expected_stamp {
+    let remote = service.is_remote(path);
+    if !remote && stamp_of(path) != expected_stamp {
         return Err(format!(
             "{} changed on disk; revert before saving",
             path.file_name()
@@ -298,8 +300,24 @@ pub(crate) fn save(
     }
     let image = apply_adjustments(source, adjustments);
     let bytes = encode(&image, format)?;
-    crate::code_view::write_bytes_atomic(path, &bytes)
-        .map_err(|error| format!("Could not save {}: {error}", path.display()))?;
+    if remote {
+        service
+            .save_remote(path, &bytes, false)
+            .map_err(|error| match error {
+                crate::file_service::RemoteSaveError::Conflict => format!(
+                    "{} changed on the remote host; revert before saving",
+                    path.file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.display().to_string())
+                ),
+                crate::file_service::RemoteSaveError::Failed(error) => {
+                    format!("Could not save {}: {error}", path.display())
+                }
+            })?;
+    } else {
+        crate::code_view::write_bytes_atomic(path, &bytes)
+            .map_err(|error| format!("Could not save {}: {error}", path.display()))?;
+    }
     Ok(image)
 }
 
@@ -445,8 +463,16 @@ mod tests {
             brightness: 50.0,
             ..Default::default()
         };
-        let written =
-            save(&path, &source, &adjustments, ImageFormat::Png, stamp).expect("save image");
+        let service = crate::file_service::FileService::new();
+        let written = save(
+            &service,
+            &path,
+            &source,
+            &adjustments,
+            ImageFormat::Png,
+            stamp,
+        )
+        .expect("save image");
         let decoded = image::open(&path).expect("decode saved image").to_rgba8();
         assert_eq!(written.get_pixel(0, 0).0, decoded.get_pixel(0, 0).0);
         assert_eq!(decoded.get_pixel(0, 0).0[0], 164);
@@ -460,7 +486,9 @@ mod tests {
         std::fs::write(&path, encode(&source, ImageFormat::Png).unwrap()).unwrap();
         let stale_stamp = stamp_of(&path);
         std::fs::write(&path, b"changed elsewhere").unwrap();
+        let service = crate::file_service::FileService::new();
         let error = save(
+            &service,
             &path,
             &source,
             &Adjustments::default(),

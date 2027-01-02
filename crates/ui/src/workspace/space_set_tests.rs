@@ -267,7 +267,7 @@ fn a_terminal_session_space_at_an_alias_resolves_on_launch() {
 fn a_session_does_not_resume_a_remote_space() {
     use std::os::unix::fs::PermissionsExt;
 
-    use crate::ssh::RemoteHost;
+    use crate::ssh::Remote;
 
     use super::SpaceId;
     use super::session::{SessionFile, SessionNode, SessionSpace, SessionTab};
@@ -345,7 +345,7 @@ fn a_session_does_not_resume_a_remote_space() {
     // The restoring window knows the host now; an old session entry must still not use it.
     cx.update_window(handle, |_, window, cx| {
         workspace.update(cx, |workspace, cx| {
-            workspace.remotes = vec![RemoteHost::new("goose")];
+            workspace.remotes = vec![Remote::ssh_config("goose")];
             workspace.ssh_program = script.display().to_string();
             workspace.restore_session(window, cx);
         });

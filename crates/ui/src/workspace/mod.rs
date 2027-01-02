@@ -43,7 +43,7 @@ use crate::sidebar::{
     SpaceRow,
 };
 use crate::snippets::{SnippetStore, TerminalSnippet};
-use crate::ssh::RemoteHost;
+use crate::ssh::{Remote, RemoteId};
 use crate::status::CommandStatus;
 use crate::tab_strip::{self, NewTabKind, TabDrag, TabItem, TabKind};
 use crate::terminal_view::{CommandBlock, TerminalEvent, TerminalView};
@@ -97,6 +97,8 @@ mod plugins;
 mod projects;
 mod quickshell;
 mod remote;
+mod remote_project;
+mod remote_ui;
 mod render;
 mod rules;
 mod search;
@@ -352,27 +354,69 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<TerminalView>> {
-        let host = self
-            .spaces
-            .set
-            .read(cx)
-            .get(space)?
-            .remote_host()
-            .map(str::to_owned);
-        match host {
-            Some(host) => match self.new_remote_terminal(&host, window, cx) {
-                Ok(terminal) => Some(terminal),
-                Err(error) => {
-                    tracing::error!(%error, %host, "terminal: could not start the remote session");
-                    self.overlays.error = Some(SharedString::from(format!(
-                        "Could not open {host}: {error}"
-                    )));
-                    // Keep the space usable; the next tab tries the host again.
-                    let cwd = self.work_dir.clone();
-                    Some(self.new_terminal(&cwd, window, cx))
+        let remote_link = self.spaces.set.read(cx).get(space).and_then(|entry| {
+            entry
+                .remote_id()
+                .zip(entry.remote_host())
+                .map(|(id, host)| {
+                    (
+                        id.clone(),
+                        host.to_owned(),
+                        entry.remote_cwd().map(str::to_owned),
+                    )
+                })
+        });
+        match remote_link {
+            Some((id, host, cwd)) => {
+                let remote = self.remote_for_space(&id, &host);
+                match self.new_remote_terminal(&remote, cwd.as_deref(), window, cx) {
+                    Ok(terminal) => Some(terminal),
+                    Err(error) => {
+                        tracing::error!(%error, %host, "terminal: could not start the remote session");
+                        self.overlays.error = Some(SharedString::from(format!(
+                            "Could not open {host}: {error}"
+                        )));
+                        cx.notify();
+                        None
+                    }
                 }
-            },
+            }
             None => {
+                if let Some((remote_id, remote_root, host)) = self.remote_project_context() {
+                    let remote = self.remote_by_id(&remote_id).cloned();
+                    if let Some(remote) = remote {
+                        let cwd = self
+                            .spaces
+                            .set
+                            .read(cx)
+                            .get(space)
+                            .and_then(|entry| {
+                                crate::file_service::unmirror_path(&remote_id, entry.root()).ok()
+                            })
+                            .filter(|remote_path| {
+                                let root = remote_root.trim_end_matches('/');
+                                remote_path == &remote_root
+                                    || remote_path.starts_with(&format!("{root}/"))
+                            })
+                            .unwrap_or(remote_root);
+                        match self.new_remote_terminal(&remote, Some(&cwd), window, cx) {
+                            Ok(terminal) => return Some(terminal),
+                            Err(error) => {
+                                tracing::error!(
+                                    %error,
+                                    %host,
+                                    "terminal: could not start the remote project shell"
+                                );
+                                self.overlays.error = Some(SharedString::from(format!(
+                                    "Could not open {host}: {error}"
+                                )));
+                                cx.notify();
+                                return None;
+                            }
+                        }
+                    }
+                    return None;
+                }
                 let cwd = self.new_terminal_cwd(space, window, cx);
                 Some(self.new_terminal(&cwd, window, cx))
             }
@@ -623,9 +667,9 @@ impl Workspace {
         // The message the workspace shows when something went wrong sits above the
         // panes, so the empty state only has to say what an empty workspace is.
         let message: SharedString = SharedString::from(if project {
-            "No spaces yet. A note space is one Markdown file at the project root."
+            "No spaces yet. A note space is one Markdown file at the project root.".to_owned()
         } else {
-            "No spaces. A path space is a terminal rooted at a directory."
+            "No spaces. A path space is a terminal rooted at a directory.".to_owned()
         });
         let label = if project {
             "New note space"
@@ -678,6 +722,8 @@ impl Workspace {
             || self.overlays.confirm_project_delete.is_some()
             || self.overlays.large_file.is_some()
             || self.overlays.code_save.is_some()
+            || self.overlays.code_conflict.is_some()
+            || self.overlays.markdown_conflict.is_some()
             || self.overlays.confirm_discard.is_some()
             || self.overlays.confirm_paste.is_some()
             || self.overlays.confirm_quit
@@ -706,6 +752,7 @@ impl Workspace {
         self.overlays.large_file = None;
         self.overlays.code_save = None;
         self.overlays.code_conflict = None;
+        self.overlays.markdown_conflict = None;
         self.overlays.confirm_discard = None;
         self.overlays.confirm_paste = None;
         self.overlays.confirm_quit = false;

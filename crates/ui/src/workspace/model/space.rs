@@ -22,7 +22,9 @@ pub(in crate::workspace) enum SpaceKind {
 /// The SSH connection a space is open on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::workspace) struct RemoteLink {
-    /// The `~/.ssh/config` alias.
+    /// The remote's stable catalog identity.
+    pub(in crate::workspace) id: RemoteId,
+    /// The SSH destination / display alias.
     pub(in crate::workspace) host: String,
     /// The last remote working directory reported by OSC 7, untrusted display text.
     pub(in crate::workspace) cwd: Option<String>,
@@ -79,13 +81,30 @@ impl SpaceEntry {
     ///
     /// The local root is inert: it keeps the document/asset code total, but a remote path
     /// space never opens a local terminal or persists a local path.
+    #[cfg(test)]
     pub(in crate::workspace) fn remote_path(root: PathBuf, host: String) -> Self {
-        let name = remote_path_name(&host, None);
-        let swatch = theme::swatch(&host);
+        let id = RemoteId::ssh_config(&host);
+        let label = host.clone();
+        Self::remote_path_with_id(root, id, host, &label)
+    }
+
+    /// A terminal-only space on a catalog remote, keyed by its stable id.
+    pub(in crate::workspace) fn remote_path_with_id(
+        root: PathBuf,
+        id: RemoteId,
+        host: String,
+        label: &str,
+    ) -> Self {
+        let name = remote_path_name(label, None);
+        let swatch = theme::swatch(label);
         Self {
             id: next_space_id(),
             kind: SpaceKind::Path { name, root, swatch },
-            remote: Some(RemoteLink { host, cwd: None }),
+            remote: Some(RemoteLink {
+                id,
+                host,
+                cwd: None,
+            }),
             tabs: Vec::new(),
             subnotes: Vec::new(),
             quickshells: quickshell::Quickshells::default(),
@@ -94,8 +113,16 @@ impl SpaceEntry {
         }
     }
 
+    pub(in crate::workspace) fn remote_id(&self) -> Option<&RemoteId> {
+        self.remote.as_ref().map(|remote| &remote.id)
+    }
+
     pub(in crate::workspace) fn remote_host(&self) -> Option<&str> {
         self.remote.as_ref().map(|remote| remote.host.as_str())
+    }
+
+    pub(in crate::workspace) fn remote_cwd(&self) -> Option<&str> {
+        self.remote.as_ref()?.cwd.as_deref()
     }
 
     pub(in crate::workspace) fn is_remote(&self) -> bool {

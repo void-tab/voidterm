@@ -1,0 +1,29 @@
+id,title,severity,timestamp,file
+vuln-0003,Forged OSC 133 markers bypass MarkerGate and inject attacker commands into Re-run last command,HIGH,2026-12-30 14:00:54 UTC,vulnerabilities/vuln-0003.md
+vuln-0005,Command injection in `voidterm run` argument quoting via terminal control characters,HIGH,2026-12-30 14:01:32 UTC,vulnerabilities/vuln-0005.md
+vuln-0019,Automatic command execution from multi-line `qs` Markdown code block on file open,HIGH,2026-12-30 14:09:58 UTC,vulnerabilities/vuln-0019.md
+vuln-0020,"Repository-supplied `voidterm/` directory is trusted as project data, auto-running `[startup] command` on project open",HIGH,2026-12-30 14:10:26 UTC,vulnerabilities/vuln-0020.md
+vuln-0021,"Project and restored-session environment variables reach spawned shells unsanitized, enabling shell-startup code execution",HIGH,2026-12-30 14:11:09 UTC,vulnerabilities/vuln-0021.md
+vuln-0024,Predictable `/tmp/voidterm-shell-<pid>` integration directory allows local attacker to hijack shell rc files,HIGH,2026-12-30 14:15:06 UTC,vulnerabilities/vuln-0024.md
+vuln-0001,Unauthorized clipboard image read via OSC 5522 without user grant,MEDIUM,2026-12-30 14:00:19 UTC,vulnerabilities/vuln-0001.md
+vuln-0002,Arbitrary local file read through symlinked notes and capture snippets in `voidterm export`,MEDIUM,2026-12-30 14:00:43 UTC,vulnerabilities/vuln-0002.md
+vuln-0004,Arbitrary file overwrite via symlinked figure paths in `voidterm export`,MEDIUM,2026-12-30 14:01:08 UTC,vulnerabilities/vuln-0004.md
+vuln-0007,Quadratic CPU consumption in transfer frame parsing from newline-free peer output,MEDIUM,2026-12-30 14:02:17 UTC,vulnerabilities/vuln-0007.md
+vuln-0008,Plugin event subscription with an empty kind list bypasses the manifest event whitelist and delivers all host events,MEDIUM,2026-12-30 14:02:27 UTC,vulnerabilities/vuln-0008.md
+vuln-0010,"Plugin command default_keys can bind arbitrary printable keys globally, intercepting terminal and editor keystrokes without any capability",MEDIUM,2026-12-30 14:03:01 UTC,vulnerabilities/vuln-0010.md
+vuln-0012,Unbounded transfer chunk parameter aborts the voidterm host process during plugin upload,MEDIUM,2026-12-30 14:03:28 UTC,vulnerabilities/vuln-0012.md
+vuln-0013,Plugin transfer service has no per-plugin ownership: transfer/list exposes other plugins' transfers and transfer/cancel stops them,MEDIUM,2026-12-30 14:04:03 UTC,vulnerabilities/vuln-0013.md
+vuln-0014,events/unsubscribe ignores plugin ownership and can cancel any plugin's or process-wide event subscription by id,MEDIUM,2026-12-30 14:04:35 UTC,vulnerabilities/vuln-0014.md
+vuln-0017,"Sidebar section items are merged across plugins, letting one plugin inject rows and actions into another plugin's sidebar section",MEDIUM,2026-12-30 14:07:07 UTC,vulnerabilities/vuln-0017.md
+vuln-0018,Markdown note image path traversal escapes project root and reads arbitrary local files without size limit,MEDIUM,2026-12-30 14:07:54 UTC,vulnerabilities/vuln-0018.md
+vuln-0023,Hostile SSH remote agent response with unvalidated entry count aborts local voidterm process,MEDIUM,2026-12-30 14:13:58 UTC,vulnerabilities/vuln-0023.md
+vuln-0026,TOCTOU between HTTP file-server path containment check and open allows serving files outside the served root,MEDIUM,2026-12-30 14:26:44 UTC,vulnerabilities/vuln-0026.md
+vuln-0028,Race between Unix control-socket bind and chmod 0600 allows cross-user control-socket connection,MEDIUM,2026-12-30 14:29:23 UTC,vulnerabilities/vuln-0028.md
+vuln-0006,Plugin `listener/list` exposes other plugins' listeners across the plugin isolation boundary,LOW,2026-12-30 14:01:53 UTC,vulnerabilities/vuln-0006.md
+vuln-0009,Unescaped capture content injects Markdown/HTML into exported reports,LOW,2026-12-30 14:02:43 UTC,vulnerabilities/vuln-0009.md
+vuln-0011,Resource exhaustion in `voidterm export` from attacker-controlled capture geometry and repeated fences,LOW,2026-12-30 14:03:06 UTC,vulnerabilities/vuln-0011.md
+vuln-0015,"Manifest tool name is not path-validated for tool/list and tool/path, allowing cache-path escape and arbitrary file existence probing",LOW,2026-12-30 14:05:22 UTC,vulnerabilities/vuln-0015.md
+vuln-0016,Overlapping dotted plugin IDs allow a parent-ID plugin to register commands inside another plugin's namespace and wipe its commands/views on removal,LOW,2026-12-30 14:06:38 UTC,vulnerabilities/vuln-0016.md
+vuln-0022,Untrusted `session.toml` restores arbitrary file paths and directory spaces outside the project,LOW,2026-12-30 14:13:21 UTC,vulnerabilities/vuln-0022.md
+vuln-0025,Arbitrary file creation outside the project via a committed dangling symlink in media frame and clip export,LOW,2026-12-30 14:26:14 UTC,vulnerabilities/vuln-0025.md
+vuln-0027,Plugin command invocation discloses terminal selection without terminal.read capability,LOW,2026-12-30 14:27:25 UTC,vulnerabilities/vuln-0027.md

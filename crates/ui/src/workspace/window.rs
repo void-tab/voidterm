@@ -38,7 +38,12 @@ struct PreparedWindow {
     variables: Arc<crate::variables::VariableStore>,
     window_activation: Subscription,
     appearance_change: Subscription,
-    remotes: Vec<RemoteHost>,
+    remotes: Vec<Remote>,
+    remotes_store: crate::ssh::RemotesStore,
+    remotes_store_path: PathBuf,
+    remotes_config_path: PathBuf,
+    remote_projects_store: crate::ssh::RemoteProjectsStore,
+    remote_projects_path: PathBuf,
     files_collapsed: bool,
     files_show_hidden: bool,
 }

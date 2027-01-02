@@ -7,4 +7,6 @@ mod invoke;
 mod register;
 mod register_space;
 
-pub(super) use entry::{CONFIGURE, NO_HOSTS, core_category, core_id, floating_menu};
+pub(super) use entry::{
+    ADD_REMOTE, CONFIGURE, NO_HOSTS, SHOW_HIDDEN, core_category, core_id, floating_menu,
+};

@@ -5,16 +5,13 @@
 //! edits in the code or Markdown editor upload back to the host through the agent's
 //! write-through hook. Directory listings also carry the git branch the pane header shows.
 
-use std::{
-    collections::HashSet,
-    fs,
-    path::{Component, Path as FsPath, PathBuf},
-};
+use std::{collections::HashSet, fs, path::PathBuf};
 
 use super::tree::TreeRow;
 use super::*;
-use crate::remote_fs;
-use crate::ssh_agent::{AgentRpc, RemoteDirEntry};
+use crate::file_service;
+use ::remote::AgentRpc;
+use ::remote::protocol::TreeScanRequest;
 
 /// A file or directory that lives on a remote host, keyed by its local mirror path.
 #[derive(Clone)]
@@ -37,10 +34,12 @@ pub(super) struct RemoteTree {
     pub(super) selected: HashSet<PathBuf>,
     pub(super) cursor: Option<PathBuf>,
     pub(super) anchor: Option<PathBuf>,
-    /// Whether the listing came from a live agent; an empty placeholder retries.
+    /// Whether the listing came from a live agent; an empty placeholder polls.
     pub(super) loaded: bool,
-    /// How many automatic retries a placeholder has already scheduled.
-    pub(super) retries: u8,
+    /// Whether a background poll is already retrying this placeholder.
+    pub(super) polling: bool,
+    /// Whether a tree scan request is already in flight.
+    pub(super) requesting: bool,
 }
 
 /// One remote entry on the clipboard, described by its remote path.
@@ -67,6 +66,8 @@ pub(super) struct RemoteState {
     pub(super) branches: HashMap<(String, String), Option<String>>,
     /// The remote tree's cut/copy clipboard.
     pub(super) clipboard: Option<RemoteClipboard>,
+    /// The remote project root a recursive watch is active for.
+    pub(super) project_watch_root: Option<String>,
 }
 
 /// What a remote paste or drop did on the host.
@@ -158,38 +159,6 @@ fn transfer_remote_paths(
     }
 }
 
-fn fnv(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
-}
-
-/// Map a remote absolute or `~` path below one host's cache root.
-fn mirror_path_under(base: &FsPath, remote: &str) -> Option<PathBuf> {
-    let trimmed = remote.trim();
-    let (prefix, rest) = if trimmed == "~" {
-        ("tilde", "")
-    } else if let Some(rest) = trimmed.strip_prefix("~/") {
-        ("tilde", rest)
-    } else if let Some(rest) = trimmed.strip_prefix('/') {
-        ("root", rest)
-    } else {
-        ("root", trimmed)
-    };
-    let mut path = base.join(prefix);
-    for component in FsPath::new(rest).components() {
-        match component {
-            Component::Normal(part) => path.push(part),
-            Component::CurDir => {}
-            Component::RootDir | Component::Prefix(_) | Component::ParentDir => return None,
-        }
-    }
-    Some(path)
-}
-
 /// Join a child name onto a remote directory path.
 pub(in crate::workspace) fn remote_join(parent: &str, name: &str) -> String {
     if parent.is_empty() || parent == "~" {
@@ -248,38 +217,19 @@ fn unique_remote_name(name: &str, is_dir: bool, existing: &HashSet<String>) -> S
     format!("{name} copy")
 }
 
-/// One traversal of a remote directory tree into the sidebar rows and mirror map.
-struct RemoteWalk<'a> {
-    rpc: &'a AgentRpc,
-    host: &'a str,
-    base: &'a FsPath,
-    expanded: &'a HashSet<String>,
-    rows: &'a mut Vec<TreeRow>,
-    files: &'a mut HashMap<PathBuf, RemoteFileRef>,
-}
-
 impl Workspace {
-    /// The cache root for one host's mirrored files.
-    fn remote_mirror_root(&self, host: &str) -> PathBuf {
-        let safe: String = host
-            .chars()
-            .map(|ch| {
-                if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
-                    ch
-                } else {
-                    '_'
-                }
-            })
-            .take(24)
-            .collect();
-        data_dir()
-            .join("remote")
-            .join(format!("{safe}-{:016x}", fnv(host.as_bytes())))
+    fn remote_id_for_host(&self, host: &str) -> RemoteId {
+        self.remotes
+            .iter()
+            .find(|remote| remote.alias() == host)
+            .map(|remote| remote.id.clone())
+            .unwrap_or_else(|| RemoteId::ssh_config(host))
     }
 
     /// The local mirror path for a remote path.
     pub(super) fn remote_mirror_path(&self, host: &str, remote: &str) -> Option<PathBuf> {
-        mirror_path_under(&self.remote_mirror_root(host), remote)
+        let id = self.remote_id_for_host(host);
+        file_service::mirror_path(&id, remote).ok()
     }
 
     /// The agent connection for `host`, starting the agent when needed.
@@ -287,14 +237,28 @@ impl Workspace {
         &mut self,
         host: &str,
         cx: &mut Context<Self>,
-    ) -> Option<Rc<crate::ssh_agent::AgentClient>> {
-        let host_obj = RemoteHost::new(host);
-        let socket = crate::ssh::control_socket(host);
-        self.agent_for_host(&host_obj, &socket, cx)
+    ) -> Option<Rc<::remote::AgentClient>> {
+        let remote = self
+            .remotes
+            .iter()
+            .find(|candidate| candidate.alias() == host)
+            .cloned()
+            .unwrap_or_else(|| Remote::ssh_config(host));
+        let socket = crate::ssh::control_socket(&remote.id);
+        self.agent_for_host(&remote, &socket, cx)
     }
 
     /// Point the sidebar tree at the active space: remote listing or local tree.
     pub(super) fn sync_file_tree(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, remote_root, host)) = self.remote_project_context() {
+            let same = self.content.remote.tree.as_ref().is_some_and(|tree| {
+                tree.loaded && tree.host == host && tree.source_root == remote_root
+            });
+            if !same {
+                self.refresh_remote_tree(&host, &remote_root, cx);
+            }
+            return;
+        }
         let remote = self.active_space_entry(cx).and_then(|entry| {
             entry.remote_host().map(|host| {
                 let cwd = entry
@@ -505,7 +469,7 @@ impl Workspace {
             let _ = fs::create_dir_all(parent);
         }
         let _ = fs::rename(&old, &new);
-        crate::remote_fs::rekey(&old, &new);
+        self.file_service.relocate(&old, &new, to);
         self.retarget_open_paths(&old, &new, cx);
     }
 
@@ -570,45 +534,92 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(agent) = self.remote_agent_for(host, cx) else {
-            let connecting = self.ssh_agents_connecting.contains(host);
-            let retries = self
-                .content
-                .remote
-                .tree
-                .as_ref()
-                .filter(|tree| tree.host == host)
-                .map_or(1, |tree| tree.retries.saturating_add(1));
-            self.content.remote.tree = Some(RemoteTree {
-                host: host.to_owned(),
-                source_root: source_root.to_owned(),
-                root: source_root.to_owned(),
-                expanded: HashSet::new(),
-                drawn: Rc::new(Vec::new()),
-                selected: HashSet::new(),
-                cursor: None,
-                anchor: None,
-                loaded: false,
-                retries,
+            let existing = self.content.remote.tree.as_ref().is_some_and(|tree| {
+                tree.host == host && tree.source_root == source_root && !tree.loaded && tree.polling
             });
-            // The first tab may still be creating its control master; check a few
-            // times while it settles instead of leaving the remote tree empty. A
-            // background agent start gets a longer window.
-            let limit = if connecting { 20 } else { 4 };
-            if retries <= limit {
-                let weak = cx.weak_entity();
-                cx.spawn(async move |_, cx| {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(700))
-                        .await;
-                    let _ = weak.update(cx, |workspace, cx| {
-                        workspace.sync_file_tree(cx);
-                    });
-                })
-                .detach();
+            if !existing {
+                let expanded = self
+                    .content
+                    .remote
+                    .tree
+                    .as_ref()
+                    .filter(|tree| tree.host == host && tree.source_root == source_root)
+                    .map(|tree| tree.expanded.clone())
+                    .unwrap_or_default();
+                let drawn = self
+                    .content
+                    .remote
+                    .tree
+                    .as_ref()
+                    .filter(|tree| tree.host == host && tree.source_root == source_root)
+                    .map(|tree| tree.drawn.clone())
+                    .unwrap_or_else(|| Rc::new(Vec::new()));
+                self.content.remote.tree = Some(RemoteTree {
+                    host: host.to_owned(),
+                    source_root: source_root.to_owned(),
+                    root: source_root.to_owned(),
+                    expanded,
+                    drawn,
+                    selected: HashSet::new(),
+                    cursor: None,
+                    anchor: None,
+                    loaded: false,
+                    polling: true,
+                    requesting: false,
+                });
+                // The first tab may be waiting at the SSH authentication prompt for as
+                // long as the user needs; keep polling until the daemon is available,
+                // the tree loads, or the user leaves this host.
+                if std::path::Path::new(&self.ssh_program)
+                    .file_name()
+                    .is_some_and(|name| name == "ssh")
+                {
+                    let weak = cx.weak_entity();
+                    let host_work = host.to_owned();
+                    let source_work = source_root.to_owned();
+                    cx.spawn(async move |_, cx| {
+                        loop {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(400))
+                                .await;
+                            let keep = weak.update(cx, |workspace, cx| {
+                                let waiting =
+                                    workspace.content.remote.tree.as_ref().is_some_and(|tree| {
+                                        tree.host == host_work
+                                            && tree.source_root == source_work
+                                            && !tree.loaded
+                                    });
+                                if waiting {
+                                    workspace.sync_file_tree(cx);
+                                }
+                                waiting
+                            });
+                            if !keep.unwrap_or(false) {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
+                }
             }
             cx.notify();
             return;
         };
+        if let Some(tree) = self.content.remote.tree.as_mut()
+            && tree.host == host
+            && tree.source_root == source_root
+            && tree.requesting
+        {
+            cx.notify();
+            return;
+        }
+        if let Some(tree) = self.content.remote.tree.as_mut()
+            && tree.host == host
+            && tree.source_root == source_root
+        {
+            tree.requesting = true;
+            tree.polling = true;
+        }
         let rpc = agent.rpc();
         let (expanded, selected, cursor, anchor) = self
             .content
@@ -625,7 +636,7 @@ impl Workspace {
                 )
             })
             .unwrap_or_default();
-        let base = self.remote_mirror_root(host);
+        let remote_id = self.remote_id_for_host(host);
         self.documents.remote_tree_request += 1;
         let request = self.documents.remote_tree_request;
         let host_work = host.to_owned();
@@ -637,23 +648,46 @@ impl Workspace {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let (resolved, entries) = rpc.list_dir(&source_work)?;
-                    let branch = rpc.git_branch(&resolved);
+                    let (resolved, _) = rpc.list_dir(&source_work)?;
+                    let request = TreeScanRequest {
+                        root: resolved.clone(),
+                        expanded: expanded_work.iter().cloned().collect(),
+                        include_hidden: false,
+                        include_ignored: false,
+                        filter: String::new(),
+                    };
+                    let scanned = rpc.tree_scan(request).map_err(|error| error.to_string())?;
+                    let branch = rpc
+                        .git_info(&resolved, false)
+                        .ok()
+                        .and_then(|info| info.branch);
                     let mut rows = Vec::new();
                     let mut files = HashMap::new();
-                    Self::walk_remote_entries(
-                        &mut RemoteWalk {
-                            rpc: &rpc,
-                            host: &host_work,
-                            base: &base,
-                            expanded: &expanded_work,
-                            rows: &mut rows,
-                            files: &mut files,
-                        },
-                        &resolved,
-                        &entries,
-                        0,
-                    );
+                    for row in scanned {
+                        let remote_path = row.path.to_string_lossy().into_owned();
+                        let Ok(mirror) = file_service::mirror_path(&remote_id, &remote_path) else {
+                            continue;
+                        };
+                        let is_dir = row.is_dir;
+                        files.insert(
+                            mirror.clone(),
+                            RemoteFileRef {
+                                host: host_work.clone(),
+                                path: remote_path,
+                                is_dir,
+                            },
+                        );
+                        rows.push(TreeRow {
+                            path: mirror,
+                            name: row.name,
+                            depth: row.depth,
+                            is_dir,
+                            is_binary: row.is_binary,
+                            expanded: row.expanded,
+                            is_ignored: row.is_ignored,
+                            change: row.change,
+                        });
+                    }
                     Ok::<_, String>((resolved, branch, rows, files))
                 })
                 .await;
@@ -708,8 +742,8 @@ impl Workspace {
                                         is_dir: row.is_dir,
                                         is_binary: row.is_binary,
                                         expanded: row.expanded,
-                                        is_ignored: false,
-                                        change: None,
+                                        is_ignored: row.is_ignored,
+                                        change: row.change,
                                     })
                                     .collect(),
                             );
@@ -723,7 +757,8 @@ impl Workspace {
                                 cursor,
                                 anchor,
                                 loaded: true,
-                                retries: 0,
+                                polling: false,
+                                requesting: false,
                             });
                             cx.notify();
                         }
@@ -734,6 +769,9 @@ impl Workspace {
                                 source_root = %source_update,
                                 "remote: could not list the directory"
                             );
+                            workspace.overlays.error = Some(SharedString::from(format!(
+                                "Could not read {source_update} on {host_update}: {error}"
+                            )));
                             workspace.content.remote.tree = None;
                             cx.notify();
                         }
@@ -742,66 +780,6 @@ impl Workspace {
                 .ok();
         })
         .detach();
-    }
-
-    fn walk_remote_entries(
-        walk: &mut RemoteWalk<'_>,
-        directory: &str,
-        entries: &[RemoteDirEntry],
-        depth: usize,
-    ) {
-        let RemoteWalk {
-            rpc,
-            host,
-            base,
-            expanded,
-            rows,
-            files,
-        } = walk;
-        const MAX_DEPTH: usize = 12;
-        if depth > MAX_DEPTH {
-            return;
-        }
-        for entry in entries {
-            let remote = remote_join(directory, &entry.name);
-            let Some(mirror) = mirror_path_under(base, &remote) else {
-                continue;
-            };
-            let is_expanded = entry.is_dir && expanded.contains(&remote);
-            rows.push(TreeRow {
-                path: mirror.clone(),
-                name: entry.name.clone(),
-                depth,
-                is_dir: entry.is_dir,
-                is_binary: false,
-                expanded: is_expanded,
-                is_ignored: false,
-                change: None,
-            });
-            files.insert(
-                mirror,
-                RemoteFileRef {
-                    host: host.to_owned(),
-                    path: remote.clone(),
-                    is_dir: entry.is_dir,
-                },
-            );
-            if is_expanded && let Ok((_, children)) = rpc.list_dir(&remote) {
-                Self::walk_remote_entries(
-                    &mut RemoteWalk {
-                        rpc,
-                        host,
-                        base,
-                        expanded,
-                        rows,
-                        files,
-                    },
-                    &remote,
-                    &children,
-                    depth + 1,
-                );
-            }
-        }
     }
 
     /// Open a remote file in a code or media tab through its local mirror.
@@ -828,43 +806,38 @@ impl Workspace {
             cx.notify();
             return;
         };
-        let rpc = agent.rpc();
-        let writer = agent.rpc_weak();
+        let remote_id = self.remote_id_for_host(host);
+        let rpc_open = agent.rpc();
+        let rpc_save = agent.rpc();
+        let service = Arc::clone(&self.file_service);
         let host_ref = host.to_owned();
         let remote_ref = remote_path.to_owned();
         let remote_work = remote_ref.clone();
-        let remote_write = remote_ref.clone();
         let mirror_work = mirror.clone();
         let mirror_ref = mirror.clone();
         cx.spawn_in(window, async move |workspace, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let bytes = rpc
-                        .read_file(&remote_work)
+                    let (bytes, etag) = rpc_open
+                        .read_file_info(&remote_work)
                         .map_err(|error| format!("Could not open {remote_work}: {error}"))?;
-                    if let Some(parent) = mirror_work.parent() {
-                        fs::create_dir_all(parent).map_err(|error| {
-                            format!("Could not create the remote mirror: {error}")
-                        })?;
-                    }
-                    fs::write(&mirror_work, &bytes)
+                    service
+                        .store_mirror(&mirror_work, &bytes)
                         .map_err(|error| format!("Could not write the remote mirror: {error}"))?;
-                    Ok::<_, String>(())
+                    Ok::<_, String>(etag)
                 })
                 .await;
             cx.update(|window, cx| {
                 workspace
                     .update(cx, |workspace, cx| match result {
-                        Ok(()) => {
-                            remote_fs::register(
+                        Ok(etag) => {
+                            workspace.file_service.register(
                                 mirror_ref.clone(),
-                                Arc::new(move |data: &[u8]| {
-                                    let writer = writer
-                                        .upgrade()
-                                        .ok_or_else(|| "the remote agent is closed".to_owned())?;
-                                    writer.write_file(&remote_write, data)
-                                }),
+                                remote_id.clone(),
+                                remote_ref.clone(),
+                                Some(etag),
+                                rpc_save,
                             );
                             workspace.content.remote.files.insert(
                                 mirror_ref.clone(),

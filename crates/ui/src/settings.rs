@@ -572,6 +572,17 @@ pub enum Launch {
     ProjectLayout { path: PathBuf, layout: String },
     /// Terminal mode opened with a named workspace layout.
     TerminalLayout { path: PathBuf, layout: String },
+    /// A remote directory opened as a remote project.
+    RemoteProject {
+        remote: crate::ssh::RemoteId,
+        root: String,
+    },
+    /// A remote project opened with a named workspace layout.
+    RemoteProjectLayout {
+        remote: crate::ssh::RemoteId,
+        root: String,
+        layout: String,
+    },
 }
 
 impl Launch {
@@ -583,7 +594,14 @@ impl Launch {
         match self {
             Self::Project(path) => Self::ProjectLayout { path, layout },
             Self::Terminal(path) => Self::TerminalLayout { path, layout },
-            other @ (Self::ProjectLayout { .. } | Self::TerminalLayout { .. }) => other,
+            Self::RemoteProject { remote, root } => Self::RemoteProjectLayout {
+                remote,
+                root,
+                layout,
+            },
+            other @ (Self::ProjectLayout { .. }
+            | Self::TerminalLayout { .. }
+            | Self::RemoteProjectLayout { .. }) => other,
         }
     }
 
@@ -592,16 +610,19 @@ impl Launch {
         match self {
             Self::Project(root) | Self::Terminal(root) => root,
             Self::ProjectLayout { path, .. } | Self::TerminalLayout { path, .. } => path,
+            Self::RemoteProject { root, .. } | Self::RemoteProjectLayout { root, .. } => {
+                Path::new(root)
+            }
         }
     }
 
     /// The named layout the launch asks for.
     pub fn layout(&self) -> Option<&str> {
         match self {
-            Self::ProjectLayout { layout, .. } | Self::TerminalLayout { layout, .. } => {
-                Some(layout.as_str())
-            }
-            Self::Project(_) | Self::Terminal(_) => None,
+            Self::ProjectLayout { layout, .. }
+            | Self::TerminalLayout { layout, .. }
+            | Self::RemoteProjectLayout { layout, .. } => Some(layout.as_str()),
+            Self::Project(_) | Self::Terminal(_) | Self::RemoteProject { .. } => None,
         }
     }
 }

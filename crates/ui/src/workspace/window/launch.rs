@@ -144,6 +144,11 @@ impl Workspace {
             window_activation,
             appearance_change,
             remotes,
+            remotes_store,
+            remotes_store_path,
+            remotes_config_path,
+            remote_projects_store,
+            remote_projects_path,
             files_collapsed,
             files_show_hidden,
         } = Self::prepare_window(setup, &role, window, cx);
@@ -180,9 +185,15 @@ impl Workspace {
                 borrowed: None,
             },
             remotes,
+            remotes_store,
+            remotes_store_path,
+            remotes_config_path,
+            file_service: crate::file_service::shared(),
+            remote_projects_store,
+            remote_projects_path,
             ssh_agents: HashMap::new(),
             ssh_agents_connecting: HashSet::new(),
-            ssh_agent_unavailable: HashSet::new(),
+            ssh_agent_retry_at: HashMap::new(),
             overlays: OverlayState {
                 menu: None,
                 menu_terminal: None,
@@ -200,6 +211,7 @@ impl Workspace {
                 confirm_quit: false,
                 code_save: None,
                 code_conflict: None,
+                markdown_conflict: None,
                 new_project: None,
                 file_prompt: None,
                 search_prompt: None,
@@ -212,6 +224,9 @@ impl Workspace {
                 plugin_dialog: None,
                 pending_settings_restore: None,
                 remotes_menu: None,
+                remotes_show_hidden: false,
+                auth: None,
+                remote_folder: None,
                 error,
             },
             ssh_sockets: HashMap::new(),
@@ -228,6 +243,7 @@ impl Workspace {
                 search_request: 0,
                 file_prompt_request: 0,
                 remote_tree_request: 0,
+                remote_folder_request: 0,
                 tree_prompt_request: 0,
                 quickshell_tabs: Vec::new(),
             },
@@ -269,6 +285,7 @@ impl Workspace {
                 split_drag: None,
                 drop_mark: None,
                 pane_space_target: None,
+                selected: HashSet::new(),
                 dragging: None,
                 pane_drop: None,
                 split_bounds: HashMap::new(),
@@ -304,8 +321,9 @@ impl Workspace {
             Role::Primary => (false, 0, None),
             Role::Detached { space, tab, .. } => (true, *space, Some(*tab)),
         };
-        // The spaces the window shows. Terminal mode's belong to the app, and a project's
-        // belong to the project: every window showing one shares its tabs and terminals.
+        // The spaces the window shows. Terminal mode's belong to the app, and a
+        // project's belong to the project: every window showing one shares its tabs
+        // and terminals.
         let (spaces, created) = match &role {
             Role::Primary => match workspace.project.as_ref() {
                 Some(project) => ProjectSpaces::get(
@@ -343,8 +361,8 @@ impl Workspace {
         workspace.watch_project(cx);
         workspace.restore_space_session(&role, startup_config, work_dir, created, window, cx);
         workspace.sync_space_ids(cx);
-        // The tree starts over the directory the window's files live in, even when the
-        // project has no space to focus yet.
+        // The tree starts over the directory the window's files live in, even when
+        // the project has no space to focus yet.
         workspace.sync_file_tree(cx);
         crate::workspace::startup::mark("tree");
         // The watcher reads the disk off the UI thread: the branch labels the pane
@@ -375,6 +393,9 @@ impl Workspace {
                     cx.notify();
                     false
                 } else {
+                    if cx.windows().len() == 1 {
+                        workspace.cleanup_ssh_masters();
+                    }
                     true
                 }
             })
@@ -451,10 +472,25 @@ impl Workspace {
             })
         };
         // Tests use the real environment; keep the host list deterministic and offline.
-        let remotes = if cfg!(test) {
-            Vec::new()
+        let remotes_store_path = ssh::store_path();
+        let remotes_config_path = ssh::config_path();
+        let remote_projects_path = ssh::remote_projects_path();
+        let (remotes, remotes_store) = if cfg!(test) {
+            (Vec::new(), ssh::RemotesStore::default())
         } else {
-            ssh::load_hosts()
+            let catalog = ssh::load_catalog(&remotes_store_path, &remotes_config_path);
+            if let Some(error) = catalog.error {
+                tracing::error!(%error, "remotes: could not load the remote catalog");
+            }
+            (catalog.remotes, catalog.store)
+        };
+        let remote_projects_store = if cfg!(test) {
+            ssh::RemoteProjectsStore::default()
+        } else {
+            ssh::RemoteProjectsStore::load_from(&remote_projects_path).unwrap_or_else(|error| {
+                tracing::error!(%error, "remotes: could not load remote projects");
+                ssh::RemoteProjectsStore::default()
+            })
         };
         // The tree starts folded, unless this project remembers it open.
         let files_collapsed = project
@@ -482,6 +518,11 @@ impl Workspace {
             window_activation,
             appearance_change,
             remotes,
+            remotes_store,
+            remotes_store_path,
+            remotes_config_path,
+            remote_projects_store,
+            remote_projects_path,
             files_collapsed,
             files_show_hidden,
         }

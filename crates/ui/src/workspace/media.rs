@@ -29,7 +29,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<MediaView> {
-        let view = cx.new(|cx| MediaView::new(path, window, cx));
+        let service = Arc::clone(&self.file_service);
+        let view = cx.new(|cx| MediaView::new_with_service(path, service, window, cx));
         let focus = view.read(cx).focus_handle(cx);
         self.content
             .pane_focus

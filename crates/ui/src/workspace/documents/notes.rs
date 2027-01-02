@@ -173,7 +173,7 @@ impl Workspace {
         let Some(root) = self
             .project
             .as_ref()
-            .map(|project| project.data_dir.clone())
+            .map(|project| project.notes_root().clone())
         else {
             return;
         };
@@ -219,6 +219,7 @@ impl Workspace {
             );
             folder_moved = false;
         }
+        self.remote_note_renamed(&old.path, &new_path, Some(&old_dir), Some(&new_dir), cx);
         self.spaces.set.update(cx, |spaces, _| {
             // Another window may have closed the space.
             let Some(entry) = spaces.get_mut(index) else {
@@ -433,7 +434,21 @@ impl NoteStore {
             (note.target.clone(), note.body.clone())
         };
         let text = compose_space_text(&target.frontmatter, &target.name, &body);
-        if let Err(error) = write_note(&target.path, &text) {
+        let service = crate::file_service::shared();
+        let result = if service.is_remote(&target.path) {
+            service
+                .save_remote(&target.path, text.as_bytes(), false)
+                .map_err(|error| match error {
+                    crate::file_service::RemoteSaveError::Conflict => {
+                        "the note changed on the remote host".to_owned()
+                    }
+                    crate::file_service::RemoteSaveError::Failed(error) => error,
+                })
+                .map_err(std::io::Error::other)
+        } else {
+            write_note(&target.path, &text)
+        };
+        if let Err(error) = result {
             tracing::error!(%error, "document: could not save {}", target.path.display());
             // The file still has the old copy: the change is written again.
             let mut pending = self.lock();

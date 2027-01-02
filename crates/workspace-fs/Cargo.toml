@@ -1,0 +1,17 @@
+[package]
+name = "workspace-fs"
+description = "Working-tree reads shared by the local window and the remote agent: tree scan, search, git state, binary probe"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+ignore.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

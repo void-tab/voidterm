@@ -1,10 +1,19 @@
 //! Reading the tree: walking the directories the user opened, applying gitignore rules,
 //! probing files for bytes an editor cannot show, and annotating git working-tree state.
 
-use super::*;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+
+use crate::{
+    FileChange,
+    files::{FileEntry, is_binary, read_directory},
+    git::read_git_changes,
+    media::is_media_file,
+    stamp::{Stamp, stamp_of},
+};
 
 /// How deep the tree goes. A tree deeper than this is a directory nobody is browsing.
 const MAX_DEPTH: usize = 12;
@@ -16,8 +25,8 @@ const FILTER_VISITED_LIMIT: usize = 20_000;
 const FILTER_ROW_LIMIT: usize = 2_000;
 
 /// One row in the tree.
-#[derive(PartialEq)]
-pub(in crate::workspace) struct TreeRow {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeRow {
     /// The entry on disk.
     pub path: PathBuf,
     /// The entry's name.
@@ -33,7 +42,7 @@ pub(in crate::workspace) struct TreeRow {
     /// Whether git ignores the entry.
     pub is_ignored: bool,
     /// The working-tree state git reports, rolled up for directories.
-    pub change: Option<sidebar::FileChange>,
+    pub change: Option<FileChange>,
 }
 
 /// What is known about a file's bytes, and the file's stamp when it was read.
@@ -55,11 +64,11 @@ struct RawRow {
 
 /// The tree's reader: it walks the directories, probes the files, and reads git state.
 ///
-/// The walk is the heaviest reading the window does, so it happens off the UI thread.
+/// The walk is the heaviest reading a window does, so it happens off the UI thread.
 /// What it learns stays with it between walks: a file that did not change is not read
 /// again.
 #[derive(Default)]
-pub(in crate::workspace) struct TreeScanner {
+pub struct TreeScanner {
     /// What is known about the tree's files: the bytes they hold.
     binary: HashMap<PathBuf, BinaryMark>,
 }
@@ -71,8 +80,7 @@ impl TreeScanner {
     /// directory is what the tree is made of: when it cannot be read, the caller says
     /// so. A directory deeper in the tree that cannot be read is left out: the rest of
     /// the tree is still worth showing.
-    #[allow(clippy::too_many_arguments)]
-    pub(in crate::workspace) fn scan(
+    pub fn scan(
         &mut self,
         root: &Path,
         expanded: &HashSet<PathBuf>,
@@ -135,9 +143,8 @@ impl TreeScanner {
             let is_expanded = entry.is_dir && expanded.contains(&entry.path);
             // Media files hold binary data the viewer opens; the tree does not mark
             // them as text-editor binary files.
-            let is_binary = !entry.is_dir
-                && !crate::media::is_media_file(&entry.path)
-                && self.binary_mark(&entry.path);
+            let is_binary =
+                !entry.is_dir && !is_media_file(&entry.path) && self.binary_mark(&entry.path);
             rows.push(TreeRow {
                 path: entry.path.clone(),
                 name: entry.name,
@@ -215,9 +222,7 @@ impl TreeScanner {
                 && keep
                     .iter()
                     .any(|path| path != &row.path && path.starts_with(&row.path));
-            let is_binary = !row.is_dir
-                && !crate::media::is_media_file(&row.path)
-                && self.binary_mark(&row.path);
+            let is_binary = !row.is_dir && !is_media_file(&row.path) && self.binary_mark(&row.path);
             rows.push(TreeRow {
                 path: row.path,
                 name: row.name,
@@ -287,11 +292,11 @@ impl TreeScanner {
     /// Paint the git working-tree state onto the rows, rolling file states up to the
     /// directories that hold them.
     fn annotate_git(&self, root: &Path, rows: &mut [TreeRow]) {
-        let changes = super::super::git::read_git_changes(root);
+        let changes = read_git_changes(root);
         if changes.is_empty() {
             return;
         }
-        let mut dir_changes: HashMap<PathBuf, sidebar::FileChange> = HashMap::new();
+        let mut dir_changes: HashMap<PathBuf, FileChange> = HashMap::new();
         for row in rows.iter_mut() {
             let key = std::path::absolute(&row.path).unwrap_or_else(|_| row.path.clone());
             if let Some(change) = changes.get(&key).copied()
@@ -442,7 +447,7 @@ fn fuzzy_match(text: &str, query: &str) -> bool {
 
 /// What a reading of the tree starts from: the directories it is over, and the reader
 /// that knows what the files hold.
-pub(in crate::workspace) struct TreeReading {
+pub struct TreeReading {
     /// The directory the tree is over.
     pub root: PathBuf,
     /// The directories that are open.
@@ -458,7 +463,7 @@ pub(in crate::workspace) struct TreeReading {
 }
 
 /// What a reading of the tree found: its rows, and the reader with what it learned.
-pub(in crate::workspace) struct TreeScan {
+pub struct TreeScan {
     /// The tree's rows, in the order the sidebar draws them.
     pub rows: Vec<TreeRow>,
     /// The reader, with what it learned about the files' bytes.
@@ -470,7 +475,7 @@ impl TreeReading {
     ///
     /// The directories the user had open belong to the tree they opened them in: a tree
     /// over another directory starts with nothing open.
-    pub(in crate::workspace) fn read(&mut self, root: &Path) -> std::io::Result<Vec<TreeRow>> {
+    pub fn read(&mut self, root: &Path) -> std::io::Result<Vec<TreeRow>> {
         if root != self.root.as_path() {
             self.expanded.clear();
         }
@@ -481,5 +486,40 @@ impl TreeReading {
             self.include_ignored,
             &self.filter,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scans_expanded_dirs_with_binary_marks_and_ignored_entries() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical");
+        std::fs::create_dir_all(root.join("src")).expect("src");
+        std::fs::write(root.join(".gitignore"), "target/\n").expect("gitignore");
+        std::fs::write(root.join("src/lib.rs"), "fn main() {}\n").expect("lib");
+        std::fs::write(root.join("src/blob.bin"), b"a\0b").expect("blob");
+        std::fs::create_dir_all(root.join("target")).expect("target");
+        std::fs::write(root.join("target/out.txt"), "ignored\n").expect("ignored");
+        let mut expanded = HashSet::new();
+        expanded.insert(root.join("src"));
+        let rows = TreeScanner::default()
+            .scan(&root, &expanded, false, false, "")
+            .expect("scan");
+        let names: Vec<(&str, bool)> = rows
+            .iter()
+            .map(|row| (row.name.as_str(), row.is_binary))
+            .collect();
+        assert_eq!(
+            names,
+            vec![("src", false), ("blob.bin", true), ("lib.rs", false),]
+        );
+        let filtered = TreeScanner::default()
+            .scan(&root, &HashSet::new(), false, false, "lib")
+            .expect("filtered");
+        assert!(filtered.iter().any(|row| row.name == "lib.rs"));
+        assert!(filtered.iter().any(|row| row.name == "src" && row.expanded));
     }
 }

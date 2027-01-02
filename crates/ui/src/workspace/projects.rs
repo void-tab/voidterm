@@ -14,6 +14,7 @@ use super::session::{RestoreFollowUp, SessionRestore};
 use super::space_set::{ProjectSpaces, TerminalSpaces};
 use super::spaces::same_path;
 use super::*;
+use crate::file_service;
 use crate::primitives;
 
 impl Workspace {
@@ -47,7 +48,18 @@ impl Workspace {
             return;
         }
         let projects_dir = display_path(&self.settings.projects_dir);
-        let placeholder = format!("Project folder, or a name under {projects_dir}");
+        let default_remote = self
+            .remote_project_context()
+            .map(|(id, _, _)| id)
+            .or_else(|| {
+                self.active_space_entry(cx)
+                    .and_then(|entry| entry.remote_id().cloned())
+            });
+        let placeholder = if default_remote.is_some() {
+            "Remote folder: /srv/app or ~/app".to_owned()
+        } else {
+            format!("Project folder, or a name under {projects_dir}")
+        };
         let input =
             cx.new(|cx| InputState::new(window, cx).placeholder(SharedString::from(placeholder)));
         let events = cx.subscribe_in(
@@ -73,6 +85,7 @@ impl Workspace {
         self.overlays.new_project = Some(NewProjectDialog {
             input,
             error: None,
+            remote: default_remote,
             _events: events,
         });
         cx.notify();
@@ -80,6 +93,30 @@ impl Workspace {
 
     /// Enter in the new-project modal: create the project's data and open it.
     pub(super) fn submit_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.overlays.new_project.as_ref() else {
+            return;
+        };
+        if let Some(remote_id) = dialog.remote.clone() {
+            let raw = dialog.input.read(cx).value().trim().to_owned();
+            let valid = !raw.is_empty()
+                && (raw == "~" || raw.starts_with("~/") || raw.starts_with('/'))
+                && !raw.split('/').any(|part| part == "." || part == "..");
+            if !valid {
+                self.new_project_error(
+                    "Enter a remote folder path: an absolute path or ~/folder".to_owned(),
+                    cx,
+                );
+                return;
+            }
+            if self.remote_by_id(&remote_id).is_none() {
+                self.new_project_error("That remote is no longer configured".to_owned(), cx);
+                return;
+            }
+            self.overlays.new_project = None;
+            self.create_remote_project(&remote_id, &raw, window, cx);
+            cx.notify();
+            return;
+        }
         let Some((path, relative_name)) = self.new_project_path(cx) else {
             return;
         };
@@ -117,6 +154,31 @@ impl Workspace {
         let default_project = display_path(&self.work_dir);
         let focus = input.focus_handle(cx).clone();
         let workspace = cx.entity();
+        let connected_remote = self
+            .project
+            .as_ref()
+            .and_then(|project| project.remote_origin().map(|(id, _, _)| id.clone()));
+        let remotes: Vec<(RemoteId, String, bool)> = self
+            .remotes
+            .iter()
+            .filter(|remote| !remote.is_hidden())
+            .map(|remote| {
+                (
+                    remote.id.clone(),
+                    remote.name.clone(),
+                    connected_remote.as_ref() == Some(&remote.id),
+                )
+            })
+            .collect();
+        let selected_remote = dialog.remote.clone();
+        let remote_mode = selected_remote.is_some();
+        let meta = match selected_remote
+            .as_ref()
+            .and_then(|id| self.remote_by_id(id))
+        {
+            Some(remote) => format!("Remote project on {}", remote.name),
+            None => format!("Project data lives in {projects_dir}"),
+        };
         let cancel: WindowCallback = {
             let workspace = workspace.clone();
             Rc::new(move |window, cx| {
@@ -164,11 +226,99 @@ impl Workspace {
             .line_height(px(17.0))
             .text_size(px(theme::SMALL_SIZE))
             .text_color(color(theme::dim()))
-            .child(format!(
-                "Enter creates the project. A relative name makes a folder under {projects_dir}; an empty field uses {default_project}."
-            ))
+            .child(if remote_mode {
+                "Creates a remote project on the selected host; missing folders are created in place. Enter a path starting with / or ~/."
+                    .to_owned()
+            } else {
+                format!(
+                    "Enter creates the project. A relative name makes a folder under {projects_dir}; an empty field uses {default_project}."
+                )
+            })
             .into_any_element();
-        let mut content = vec![field, hint];
+        let local_pill = {
+            let workspace = workspace.clone();
+            let selected = selected_remote.is_none();
+            let local_placeholder = format!("Project folder, or a name under {projects_dir}");
+            primitives::tool_button("new-project-local")
+                .label("Local")
+                .compact()
+                .selected(selected)
+                .on_click(move |_, window, cx| {
+                    let local_placeholder = local_placeholder.clone();
+                    workspace.update(cx, |workspace, cx| {
+                        if let Some(dialog) = workspace.overlays.new_project.as_mut() {
+                            dialog.remote = None;
+                            dialog.error = None;
+                            dialog.input.update(cx, |input, cx| {
+                                input.set_placeholder(local_placeholder.clone(), window, cx);
+                            });
+                        }
+                        cx.notify();
+                    });
+                })
+        };
+        let mut location_row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0))
+            .child(local_pill);
+        for (index, (id, name, connected)) in remotes.into_iter().enumerate() {
+            let workspace = workspace.clone();
+            let selected = selected_remote.as_ref() == Some(&id);
+            let label = if connected {
+                format!("{name} (connected)")
+            } else {
+                name
+            };
+            location_row = location_row.child(
+                primitives::tool_button(("new-project-remote", index))
+                    .label(label)
+                    .compact()
+                    .selected(selected)
+                    .on_click(move |_, window, cx| {
+                        let id = id.clone();
+                        workspace.update(cx, |workspace, cx| {
+                            if let Some(dialog) = workspace.overlays.new_project.as_mut() {
+                                dialog.remote = Some(id);
+                                dialog.error = None;
+                                dialog.input.update(cx, |input, cx| {
+                                    input.set_placeholder(
+                                        "Remote folder: /srv/app or ~/app",
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            }
+                            cx.notify();
+                        });
+                    }),
+            );
+        }
+        let location = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .text_size(px(theme::SMALL_SIZE))
+                    .text_color(color(theme::dim()))
+                    .child("Location"),
+            )
+            .child(location_row)
+            .child(
+                div()
+                    .text_size(px(theme::SMALL_SIZE))
+                    .text_color(color(theme::dim()))
+                    .child(if selected_remote.is_some() {
+                        "Remote host selected"
+                    } else {
+                        "Local project"
+                    }),
+            )
+            .into_any_element();
+        let mut content = vec![location, field, hint];
         if let Some(error) = error {
             content.push(
                 div()
@@ -183,9 +333,7 @@ impl Workspace {
             icon: IconName::FolderPlus,
             width: 460.0,
             title: SharedString::from("New project"),
-            meta: Some(SharedString::from(format!(
-                "Project data lives in {projects_dir}"
-            ))),
+            meta: Some(SharedString::from(meta)),
             content,
             actions: vec![
                 primitives::tool_button("new-project-cancel")
@@ -296,7 +444,7 @@ impl Workspace {
             self.switcher.visible = false;
             self.switcher.cursor = None;
             self.clear_switcher_selection();
-            self.open_project(&path, window, cx);
+            self.open_project_path(&path, window, cx);
             cx.notify();
             return;
         }
@@ -380,6 +528,25 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.dismiss_overlays();
+        if self.remote_project_for_root(&root).is_some() {
+            // Remote projects live in the remote-project store, not the local project
+            // registry, and their remote working folders are never touched.
+            let path = root.to_string_lossy().into_owned();
+            let args = serde_json::json!({ "path": path.as_str(), "paths": [path] });
+            self.overlays.menu = Some(Menu {
+                position,
+                items: vec![MenuEntry::new(
+                    "Delete",
+                    core_id(command_ids::core::PROJECT_DELETE),
+                    args,
+                    IconName::Trash,
+                )],
+                highlight: None,
+                terminal: None,
+            });
+            cx.notify();
+            return;
+        }
         let paths = self.switcher_menu_targets(&root);
         let all_archived = paths
             .iter()
@@ -518,7 +685,32 @@ impl Workspace {
             self.open_terminal_mode(&fallback, window, cx);
         }
         let mut forgot = false;
+        let mut remote_forgot = false;
         for root in roots {
+            if let Some((remote_id, remote_root)) = self.remote_project_for_root(root) {
+                let data_dir = file_service::project_data_dir(&remote_id, &remote_root);
+                let cache_key = data_dir.canonicalize().unwrap_or_else(|_| data_dir.clone());
+                ProjectSpaces::forget(&cache_key, cx);
+                let mirror = file_service::mirror_path(&remote_id, &remote_root).ok();
+                if self
+                    .remote_projects_store
+                    .remove(remote_id.as_str(), &remote_root)
+                {
+                    remote_forgot = true;
+                }
+                if let Some(mirror) = mirror
+                    && let Err(error) = fs::remove_dir_all(&mirror)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::error!(%error, path = %mirror.display(), "remote project: could not remove mirror");
+                }
+                if let Err(error) = fs::remove_dir_all(&data_dir)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::error!(%error, path = %data_dir.display(), "remote project: could not remove local data");
+                }
+                continue;
+            }
             let data_dir = self.settings.project_data_dir(root);
             let cache_key = data_dir.canonicalize().unwrap_or(data_dir);
             match self.settings.store().delete(root) {
@@ -533,6 +725,15 @@ impl Workspace {
                         display_path(root)
                     )));
                 }
+            }
+        }
+        if remote_forgot {
+            if let Err(error) = self
+                .remote_projects_store
+                .save_to(&self.remote_projects_path)
+            {
+                tracing::error!(%error, "remotes: could not save remote projects");
+                self.overlays.error = Some(SharedString::from(error));
             }
         }
         if forgot && !cfg!(test) {
@@ -569,84 +770,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match self.settings.open_project_cached(root) {
-            Ok(project) => {
-                // The session the window is leaving belongs to the project (or terminal
-                // mode) it was showing: write it before rebinding to the next one.
-                let owns_session = self.session.path.is_some();
-                if owns_session {
-                    self.flush_session(cx);
-                }
-                let root = project.root.clone();
-                self.work_dir = root.clone();
-                self.snippets = Some(Arc::new(SnippetStore::new(project.snippets_dir())));
-                self.base_env = project
-                    .startup()
-                    .env
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect();
-                if !cfg!(test) {
-                    self.settings
-                        .record_project_async(&root, cx.background_executor().is_test());
-                }
-                // Every window of the project shares its tabs and terminals. The set stays
-                // alive for the process, so returning to a project keeps its live shells.
-                let (spaces, created) = ProjectSpaces::get(
-                    project.data_dir.clone(),
-                    || Self::spaces_from_project(&project),
-                    cx,
-                );
-                self.adopt_spaces(spaces, window, cx);
-                // The tree's fold and its hidden-file setting belong to the project: they
-                // come back the way this project left them.
-                self.content.tree.collapsed = project.files_collapsed();
-                self.content.tree.show_hidden = project.files_show_hidden();
-                self.content.tree.show_ignored = project.files_show_ignored();
-                self.content
-                    .tree
-                    .load_expanded_roots(project.files_expanded_roots());
-                self.content.tree.focused = false;
-                self.content.tree.drop_target = None;
-                self.content.tree_filter = None;
-                self.content.tree_filter_events = None;
-                let project_name = project.name.clone();
-                self.project = Some(project);
-                self.publish(auto::Event::ProjectOpened {
-                    root: root.to_string_lossy().into_owned(),
-                    name: project_name,
-                });
-                self.ensure_disk_watch(&root);
-                self.dismiss_overlays();
-                self.overlays.error = None;
-                let restore = if owns_session {
-                    // A newly made set restores the project's saved shape; a set already
-                    // live from an earlier visit keeps the tabs and terminals it has.
-                    self.bind_session(created, RestoreFollowUp::OpenProject, window, cx)
-                } else {
-                    SessionRestore::NoSession
-                };
-                if restore == SessionRestore::NoSession {
-                    if self.spaces.set.read(cx).is_empty() {
-                        // A project with no notes still gets a terminal: a path space rooted at
-                        // the project, instead of the empty page.
-                        self.create_path_space(window, cx);
-                    } else {
-                        self.activate(0, window, cx);
-                        // A live or fresh set opens on the note; a restoring session shows
-                        // its own tabs when they land.
-                        self.open_document(window, cx);
-                    }
-                }
-                self.sync_file_tree(cx);
-                self.start_project_plugins(cx);
-                if self.switcher.visible {
-                    // The open project is already in the switcher's list: opening it
-                    // changes no known project, so no registry read or directory stats.
-                    self.remember_switcher_project(&root);
-                    self.switcher.cursor = Some(self.switcher_default_target());
-                }
-                cx.notify();
-            }
+            Ok(project) => self.adopt_project(project, true, window, cx),
             Err(problem) => {
                 tracing::error!(%problem, "project: could not open {}", root.display());
                 if let Some(dialog) = self.overlays.new_project.as_mut() {
@@ -656,6 +780,134 @@ impl Workspace {
                 }
                 cx.notify();
             }
+        }
+    }
+
+    /// Open a project row: a remembered remote project reconnects and opens remotely,
+    /// otherwise the path is a local project directory.
+    pub(in crate::workspace) fn open_project_path(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((remote_id, remote_root)) = self.remote_project_for_root(path) {
+            if self
+                .project
+                .as_ref()
+                .is_some_and(|project| same_path(&project.root, path))
+            {
+                return;
+            }
+            self.open_remote_project(&remote_id, &remote_root, window, cx);
+        } else {
+            self.open_project(path, window, cx);
+        }
+    }
+
+    /// Make an already opened project the window's project.
+    pub(in crate::workspace) fn adopt_project(
+        &mut self,
+        project: Project,
+        record_recent: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let project_is_remote = project.remote_origin().is_some();
+        {
+            // The session the window is leaving belongs to the project (or terminal
+            // mode) it was showing: write it before rebinding to the next one.
+            let owns_session = self.session.path.is_some();
+            if owns_session {
+                self.flush_session(cx);
+            }
+            let root = project.root.clone();
+            let files_collapsed = if project_is_remote {
+                false
+            } else {
+                project.files_collapsed()
+            };
+            let files_show_hidden = project.files_show_hidden();
+            let files_show_ignored = project.files_show_ignored();
+            let files_expanded_roots = project.files_expanded_roots();
+            let project_name = project.name.clone();
+            let data_dir = project.data_dir.clone();
+            let seed_spaces = Self::spaces_from_project(&project);
+            self.work_dir = root.clone();
+            self.snippets = Some(Arc::new(SnippetStore::new(project.snippets_dir())));
+            self.base_env = project
+                .startup()
+                .env
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            if record_recent && !cfg!(test) {
+                self.settings
+                    .record_project_async(&root, cx.background_executor().is_test());
+            }
+            // The project must already be bound before spaces and terminals are adopted:
+            // a new remote project's first terminal has to open on the remote host, not
+            // as a local shell rooted at the mirror path.
+            self.project = Some(project);
+            if project_is_remote
+                && let Some(project) = self.project.as_mut()
+                && let Err(problem) = project.set_files_collapsed(false)
+            {
+                tracing::error!(%problem, "project: could not save the file tree's state");
+            }
+            // Every window of the project shares its tabs and terminals. The set stays
+            // alive for the process, so returning to a project keeps its live shells.
+            let (spaces, created) = ProjectSpaces::get(data_dir, move || seed_spaces, cx);
+            self.adopt_spaces(spaces, window, cx);
+            // The tree's fold and its hidden-file setting belong to the project: they
+            // come back the way this project left them.
+            self.content.tree.collapsed = files_collapsed;
+            self.content.tree.show_hidden = files_show_hidden;
+            self.content.tree.show_ignored = files_show_ignored;
+            self.content.tree.load_expanded_roots(files_expanded_roots);
+            self.content.tree.focused = false;
+            self.content.tree.drop_target = None;
+            self.content.tree_filter = None;
+            self.content.tree_filter_events = None;
+            self.publish(auto::Event::ProjectOpened {
+                root: root.to_string_lossy().into_owned(),
+                name: project_name,
+            });
+            if project_is_remote {
+                self.content.disk_watch = None;
+            } else {
+                self.ensure_disk_watch(&root);
+            }
+            self.dismiss_overlays();
+            self.overlays.error = None;
+            let restore = if owns_session {
+                // A newly made set restores the project's saved shape; a set already
+                // live from an earlier visit keeps the tabs and terminals it has.
+                self.bind_session(created, RestoreFollowUp::OpenProject, window, cx)
+            } else {
+                SessionRestore::NoSession
+            };
+            if restore == SessionRestore::NoSession {
+                if self.spaces.set.read(cx).is_empty() {
+                    // A project with no notes still gets a terminal: a path space rooted at
+                    // the project, instead of the empty page.
+                    self.create_path_space(window, cx);
+                } else {
+                    self.activate(0, window, cx);
+                    // A live or fresh set opens on the note; a restoring session shows
+                    // its own tabs when they land.
+                    self.open_document(window, cx);
+                }
+            }
+            self.sync_file_tree(cx);
+            self.start_project_plugins(cx);
+            if self.switcher.visible {
+                // The open project is already in the switcher's list: opening it
+                // changes no known project, so no registry read or directory stats.
+                self.remember_switcher_project(&root);
+                self.switcher.cursor = Some(self.switcher_default_target());
+            }
+            cx.notify();
         }
     }
 

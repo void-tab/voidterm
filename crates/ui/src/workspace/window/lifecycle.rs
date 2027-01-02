@@ -90,8 +90,6 @@ impl Workspace {
     }
 }
 
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        self.cleanup_ssh_masters();
-    }
-}
+// Remote connections and daemons are process-owned: a window dropping closes nothing
+// another window may still be using. The last window's close and explicit app quit run
+// `cleanup_ssh_masters`; an abrupt process death leaves daemons to their idle exit.

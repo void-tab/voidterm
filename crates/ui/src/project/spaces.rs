@@ -7,8 +7,8 @@ use std::{
 };
 
 use super::{
-    CONFIG_FILE, ConfigFile, DEFAULT_IGNORE, Project, ProjectError, Space, SpaceChanges,
-    SpaceReading, SpaceScan, UiState,
+    CONFIG_FILE, ConfigFile, DEFAULT_IGNORE, Project, ProjectError, ProjectOrigin, Space,
+    SpaceChanges, SpaceReading, SpaceScan, UiState,
     scan::{Watch, scan_notes},
     text::{slugify, title_case},
 };
@@ -19,6 +19,30 @@ impl Project {
     /// The working directory is the project the user works in; the data folder holds
     /// everything voidterm owns: the notes, the project config and the metadata.
     pub fn open(work_dir: &Path, data_dir: &Path) -> Result<Self, ProjectError> {
+        Self::open_with_notes(work_dir, data_dir, None, ProjectOrigin::Local)
+    }
+
+    /// Open a remote project over its local mirror root and local-only data directory.
+    pub(crate) fn open_remote(
+        mirror_root: &Path,
+        data_dir: &Path,
+        remote: crate::ssh::RemoteId,
+        remote_root: String,
+    ) -> Result<Self, ProjectError> {
+        let origin = ProjectOrigin::Remote {
+            remote,
+            remote_root,
+            mirror_root: mirror_root.to_path_buf(),
+        };
+        Self::open_with_notes(mirror_root, data_dir, Some(mirror_root), origin)
+    }
+
+    fn open_with_notes(
+        work_dir: &Path,
+        data_dir: &Path,
+        notes_root: Option<&Path>,
+        origin: ProjectOrigin,
+    ) -> Result<Self, ProjectError> {
         let root = work_dir
             .canonicalize()
             .map_err(|error| ProjectError::Io(work_dir.to_path_buf(), error))?;
@@ -39,6 +63,12 @@ impl Project {
         let data_dir = match data_dir.canonicalize() {
             Ok(path) => path,
             Err(_) => data_dir.to_path_buf(),
+        };
+        let notes_root = match notes_root {
+            Some(path) => path
+                .canonicalize()
+                .map_err(|error| ProjectError::Io(path.to_path_buf(), error))?,
+            None => data_dir.clone(),
         };
         // A data directory nested inside the working tree is repository-controlled: its
         // config, metadata and layout approvals are untrusted project content.
@@ -99,6 +129,8 @@ impl Project {
         let mut project = Self {
             root,
             data_dir,
+            notes_root,
+            origin,
             name,
             ignore,
             spaces: Vec::new(),
@@ -163,8 +195,8 @@ impl Project {
             self.watch.invalidate();
         }
         if moved {
-            let old_dir = self.data_dir.join(old_slug);
-            let new_dir = self.data_dir.join(new_slug);
+            let old_dir = self.notes_root.join(old_slug);
+            let new_dir = self.notes_root.join(new_slug);
             if old_dir.is_dir() {
                 fs::rename(&old_dir, &new_dir)
                     .map_err(|error| ProjectError::Io(old_dir.clone(), error))?;
@@ -189,8 +221,8 @@ impl Project {
     /// The watcher reads the notes off the UI thread, with [`Project::begin_reading`]:
     /// this reads them where the caller stands.
     pub fn scan(&self) -> Result<SpaceScan, ProjectError> {
-        scan_notes(&self.data_dir, &self.ignore)
-            .map_err(|error| ProjectError::Io(self.data_dir.clone(), error))
+        scan_notes(&self.notes_root, &self.ignore)
+            .map_err(|error| ProjectError::Io(self.notes_root.clone(), error))
     }
 
     /// Start a reading of the project's notes.
@@ -200,7 +232,7 @@ impl Project {
     pub fn begin_reading(&mut self) -> (u64, SpaceReading) {
         let request = self.watch.begin();
         let reading = SpaceReading {
-            root: self.data_dir.clone(),
+            root: self.notes_root.clone(),
             ignore: self.ignore.clone(),
         };
         (request, reading)
@@ -321,7 +353,7 @@ impl Project {
     /// Only a regular file contained in the project data directory is read; a symlinked
     /// note or one pointing outside is treated as empty.
     pub fn read_space(&self, space: &Space) -> String {
-        let root_ok = fs::symlink_metadata(&self.data_dir)
+        let root_ok = fs::symlink_metadata(&self.notes_root)
             .map(|meta| meta.file_type().is_dir())
             .unwrap_or(false);
         let regular = fs::symlink_metadata(&space.path)
@@ -330,7 +362,8 @@ impl Project {
         if !root_ok || !regular {
             return String::new();
         }
-        let (Ok(root), Ok(path)) = (self.data_dir.canonicalize(), space.path.canonicalize()) else {
+        let (Ok(root), Ok(path)) = (self.notes_root.canonicalize(), space.path.canonicalize())
+        else {
             return String::new();
         };
         if !path.starts_with(&root) {
@@ -350,7 +383,7 @@ impl Project {
         let mut slug = base.clone();
         let mut attempt = 2;
         while self.spaces.iter().any(|space| space.slug == slug)
-            || self.data_dir.join(format!("{slug}.md")).exists()
+            || self.notes_root.join(format!("{slug}.md")).exists()
         {
             slug = format!("{base}-{attempt}");
             attempt += 1;
@@ -359,7 +392,7 @@ impl Project {
             }
         }
 
-        let path = self.data_dir.join(format!("{slug}.md"));
+        let path = self.notes_root.join(format!("{slug}.md"));
         let body = format!("# {name}\n\n");
         fs::write(&path, body).map_err(|error| ProjectError::Io(path.clone(), error))?;
 
@@ -386,7 +419,7 @@ impl Project {
     pub fn create_subnote(&mut self, master_slug: &str, name: &str) -> Result<Space, ProjectError> {
         let name = name.trim();
         let name = if name.is_empty() { "New note" } else { name };
-        let dir = self.data_dir.join(master_slug);
+        let dir = self.notes_root.join(master_slug);
         fs::create_dir_all(&dir).map_err(|error| ProjectError::Io(dir.clone(), error))?;
         let base = slugify(name);
         let mut slug = base.clone();
@@ -467,7 +500,7 @@ impl Project {
             fs::rename(&space.path, &destination)
                 .map_err(|error| ProjectError::Io(space.path.clone(), error))?;
         }
-        let notes_dir = self.data_dir.join(slug);
+        let notes_dir = self.notes_root.join(slug);
         if notes_dir.is_dir() {
             let trash = self.data_dir.join(".voidterm").join("trash");
             fs::create_dir_all(&trash).map_err(|error| ProjectError::Io(trash.clone(), error))?;

@@ -188,7 +188,7 @@ impl BlockEditorState {
         self.begin_fence_line(block, line, None, cx);
     }
 
-    fn begin_fence_line(
+    pub(crate) fn begin_fence_line(
         &mut self,
         block: super::BlockId,
         line: FenceLine,
@@ -406,7 +406,9 @@ impl BlockEditorState {
             return false;
         };
         if edit.caret == 0 {
-            return true;
+            // Backspace at the start of the opening fence leaves the fence,
+            // the way Backspace at the start of any other line joins upward.
+            return edit.line != FenceLine::Opening;
         }
         let mut start = edit.caret - 1;
         while start > 0 && !edit.text.is_char_boundary(start) {
@@ -426,7 +428,9 @@ impl BlockEditorState {
             return false;
         };
         if edit.caret >= edit.text.len() {
-            return true;
+            // Delete at the end of the closing fence leaves the fence, the
+            // way Delete at the end of any other line joins downward.
+            return edit.line != FenceLine::Closing;
         }
         let mut end = edit.caret + 1;
         while end < edit.text.len() && !edit.text.is_char_boundary(end) {
@@ -510,28 +514,31 @@ impl BlockEditorState {
             return false;
         };
         match to_edge {
-            Some(end) => edit.caret = if end { edit.text.len() } else { 0 },
-            None if forward => {
-                if edit.caret < edit.text.len() {
-                    let mut next = edit.caret + 1;
-                    while next < edit.text.len() && !edit.text.is_char_boundary(next) {
-                        next += 1;
-                    }
-                    edit.caret = next;
-                }
+            Some(end) => {
+                edit.caret = if end { edit.text.len() } else { 0 };
+                cx.notify();
+                true
             }
-            None => {
-                if edit.caret > 0 {
-                    let mut prev = edit.caret - 1;
-                    while prev > 0 && !edit.text.is_char_boundary(prev) {
-                        prev -= 1;
-                    }
-                    edit.caret = prev;
+            None if forward && edit.caret < edit.text.len() => {
+                let mut next = edit.caret + 1;
+                while next < edit.text.len() && !edit.text.is_char_boundary(next) {
+                    next += 1;
                 }
+                edit.caret = next;
+                cx.notify();
+                true
             }
+            None if !forward && edit.caret > 0 => {
+                let mut prev = edit.caret - 1;
+                while prev > 0 && !edit.text.is_char_boundary(prev) {
+                    prev -= 1;
+                }
+                edit.caret = prev;
+                cx.notify();
+                true
+            }
+            None => false,
         }
-        cx.notify();
-        true
     }
 
     /// Put the model caret inside the fence's code block (fence editing then

@@ -6,10 +6,14 @@ use super::super::*;
 /// The action id of the host dropdown's "no hosts" row: not a host index, so picking it
 /// does nothing.
 pub(in crate::workspace) const NO_HOSTS: usize = usize::MAX;
-/// The action id of the host dropdown's "Configure" row, which opens the settings page.
+/// The action id of the host dropdown's "Manage remotes…" row, which opens settings.
 /// Host rows carry their index into [`Workspace::remotes`], so the sentinel sits above
 /// every index.
 pub(in crate::workspace) const CONFIGURE: usize = usize::MAX - 1;
+/// The action id of the "Show hidden (N)" toggle.
+pub(in crate::workspace) const SHOW_HIDDEN: usize = usize::MAX - 2;
+/// The action id of the "Add remote…" row.
+pub(in crate::workspace) const ADD_REMOTE: usize = usize::MAX - 3;
 
 impl Workspace {
     pub(in crate::workspace) fn menu_overlay(

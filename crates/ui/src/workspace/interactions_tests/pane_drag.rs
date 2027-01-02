@@ -146,7 +146,7 @@ fn dragging_panes_between_local_and_remote_spaces_moves_them() {
 
     use std::os::unix::fs::PermissionsExt as _;
 
-    use crate::ssh::RemoteHost;
+    use crate::ssh::Remote;
 
     let dir = crate::test_support::temp_project(
         "voidterm-interactions",
@@ -178,7 +178,7 @@ fn dragging_panes_between_local_and_remote_spaces_moves_them() {
         crate::test_support::TEST_WINDOW_SIZE,
         move |workspace| {
             workspace.ssh_program = script.display().to_string();
-            workspace.remotes = vec![RemoteHost::new("pane-host")];
+            workspace.remotes = vec![Remote::ssh_config("pane-host")];
         },
     );
     cx.run_until_parked();
@@ -363,7 +363,7 @@ fn dragging_panes_between_local_and_remote_spaces_moves_them() {
     crate::test_support::render_frames(&mut cx, handle, 10);
     workspace.read_with(&cx, |workspace, cx| {
         assert!(
-            workspace.host_connected("pane-host", cx),
+            workspace.host_connected(&crate::ssh::RemoteId::ssh_config("pane-host"), cx),
             "moving one remote pane ended the remote connection"
         );
         let entry = workspace

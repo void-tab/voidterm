@@ -42,12 +42,6 @@ impl Workspace {
         let version = env!("CARGO_PKG_VERSION");
         let project_mode = self.project.is_some();
         let recent_projects = self.settings.recent_projects.clone();
-        let hosts: Vec<(String, bool)> = self
-            .remotes
-            .iter()
-            .map(|host| (host.alias.clone(), self.host_connected(&host.alias, cx)))
-            .collect();
-        let ssh_config_path = display_path(&crate::ssh::config_path());
         let actions = Self::settings_actions(cx);
         let capability_review = if section == SettingsSection::Plugins {
             self.plugins
@@ -76,9 +70,7 @@ impl Workspace {
             SettingsSection::Projects => {
                 projects_page(&input, config_path.clone().into(), &recent_projects)
             }
-            SettingsSection::Remotes => {
-                remotes_page(&hosts, &ssh_config_path, actions.on_reload.clone())
-            }
+            SettingsSection::Remotes => remotes_page(self, &actions, cx),
             SettingsSection::Variables => {
                 let variables = self.variables.list();
                 super::variables::variables_page(

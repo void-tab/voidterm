@@ -11,18 +11,15 @@ use super::*;
 use std::collections::HashSet;
 use std::fs;
 
-use super::files::{FileEntry, file_name, is_binary, read_directory};
+use super::files::file_name;
 use super::overlays::{Modal, modal};
 use crate::primitives;
 use crate::settings::display_path;
-use crate::stamp::{Stamp, stamp_of};
-
 mod actions;
 mod helpers;
 mod prompt;
-mod scan;
 mod state;
 
 pub(in crate::workspace) use self::prompt::{TreePrompt, TreePromptKind};
-pub(in crate::workspace) use self::scan::{TreeReading, TreeRow, TreeScan, TreeScanner};
 pub(in crate::workspace) use self::state::{FileTree, TreeClipboard};
+pub(in crate::workspace) use workspace_fs::{TreeReading, TreeRow, TreeScan, TreeScanner};

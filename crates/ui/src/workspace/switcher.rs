@@ -25,6 +25,9 @@ pub(super) struct SwitcherProject {
     pub path: PathBuf,
     pub name: String,
     pub swatch: u32,
+    /// Whether this project lives on a remote host, drawn with a host icon rather
+    /// than a folder.
+    pub remote: bool,
 }
 
 /// The row the switcher's keyboard focus is on.

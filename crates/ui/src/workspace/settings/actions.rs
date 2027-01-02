@@ -96,6 +96,20 @@ impl Workspace {
         // kind it is given.
         let new_variable_name =
             cx.new(|cx| InputState::new(window, cx).placeholder(SharedString::from("name")));
+        let remote_field = |window: &mut Window, cx: &mut Context<Workspace>, placeholder: &str| {
+            cx.new(|cx| InputState::new(window, cx).placeholder(SharedString::from(placeholder)))
+        };
+        let remote_form = RemoteFormState {
+            editing: None,
+            name: remote_field(window, cx, "build-box"),
+            host: remote_field(window, cx, "build.example.com"),
+            user: remote_field(window, cx, "deploy"),
+            port: remote_field(window, cx, "2222"),
+            identity_file: remote_field(window, cx, "~/.ssh/build"),
+            proxy_jump: remote_field(window, cx, "bastion"),
+            ssh_args: remote_field(window, cx, ""),
+            error: None,
+        };
         self.overlays.settings_panel = Some(SettingsPanel {
             section,
             projects_dir: input,
@@ -115,6 +129,7 @@ impl Workspace {
             new_variable_name: Some(new_variable_name),
             new_variable_kind: VariableKind::String,
             variable_error: None,
+            remote_form,
             _opacity_change: opacity_change,
             _font_size_change: font_size_change,
             _input_change: input_change,
@@ -348,6 +363,47 @@ impl Workspace {
                 workspace.update(cx, |workspace, cx| workspace.reload_remotes(cx));
             })
         };
+        let connect_remote: RemoteCallback = {
+            let workspace = workspace.clone();
+            Rc::new(move |id, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.close_settings(window, cx);
+                    workspace.connect_remote(&id, window, cx);
+                });
+            })
+        };
+        let toggle_remote: RemoteCallback = {
+            let workspace = workspace.clone();
+            Rc::new(move |id, _window, cx| {
+                workspace.update(cx, |workspace, cx| workspace.toggle_remote_hidden(&id, cx));
+            })
+        };
+        let edit_remote: RemoteCallback = {
+            let workspace = workspace.clone();
+            Rc::new(move |id, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.edit_stored_remote(&id, window, cx)
+                });
+            })
+        };
+        let delete_remote: RemoteCallback = {
+            let workspace = workspace.clone();
+            Rc::new(move |id, _window, cx| {
+                workspace.update(cx, |workspace, cx| workspace.delete_stored_remote(&id, cx));
+            })
+        };
+        let save_remote_form: WindowCallback = {
+            let workspace = workspace.clone();
+            Rc::new(move |window, cx| {
+                workspace.update(cx, |workspace, cx| workspace.submit_remote_form(window, cx));
+            })
+        };
+        let reset_remote_form: WindowCallback = {
+            let workspace = workspace.clone();
+            Rc::new(move |window, cx| {
+                workspace.update(cx, |workspace, cx| workspace.reset_remote_form(window, cx));
+            })
+        };
         let set_variable: VariableSetAction = {
             let workspace = workspace.clone();
             Rc::new(move |name, value, _window, cx| {
@@ -392,6 +448,12 @@ impl Workspace {
             on_approve,
             on_toggle,
             on_reload,
+            connect_remote,
+            toggle_remote,
+            edit_remote,
+            delete_remote,
+            save_remote_form,
+            reset_remote_form,
             set_variable,
             remove_variable,
             add_variable,
@@ -412,6 +474,12 @@ pub(super) struct SettingsActions {
     pub(super) on_toggle: PluginToggleCallback,
     /// Read the SSH hosts again, for the Remotes page.
     pub(super) on_reload: WindowCallback,
+    pub(super) connect_remote: RemoteCallback,
+    pub(super) toggle_remote: RemoteCallback,
+    pub(super) edit_remote: RemoteCallback,
+    pub(super) delete_remote: RemoteCallback,
+    pub(super) save_remote_form: WindowCallback,
+    pub(super) reset_remote_form: WindowCallback,
     /// Write a value into one of the project's variables.
     pub(super) set_variable: VariableSetAction,
     /// Remove one of the project's variables.

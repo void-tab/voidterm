@@ -2,15 +2,15 @@
 //! narrows the list as the user types. It also holds what a file on disk holds: text an
 //! editor can show, or bytes it cannot.
 
+use super::remote::remote_join;
 use super::*;
+use crate::file_service;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::input::{MoveDown, MoveUp};
 
 use crate::primitives;
 use crate::settings::display_path;
-
-use std::io::Read as _;
 
 /// The prompt's width.
 pub(super) const PROMPT_WIDTH: f32 = 520.0;
@@ -21,16 +21,7 @@ const MAX_ROWS: usize = 8;
 /// The height of one row in the list.
 pub(super) const ROW_HEIGHT: f32 = 26.0;
 
-/// One entry the prompt offers: a file to open, or a directory to step into.
-#[derive(Clone)]
-pub(super) struct FileEntry {
-    /// The entry on disk.
-    pub path: PathBuf,
-    /// The entry's name, the row's title.
-    pub name: String,
-    /// Whether the row is a directory.
-    pub is_dir: bool,
-}
+pub(super) use workspace_fs::{FileEntry, read_directory};
 
 /// The prompt that asks for the path of the file to open in a code tab.
 pub(super) struct FilePrompt {
@@ -121,23 +112,103 @@ impl Workspace {
     /// otherwise stall typing on every keystroke. A reading that lands after a newer
     /// query is dropped.
     fn refresh_file_prompt(&mut self, cx: &mut Context<Self>) {
-        let Some(prompt) = self.overlays.file_prompt.as_ref() else {
+        let Some((root, query)) = self.overlays.file_prompt.as_ref().map(|prompt| {
+            (
+                prompt.root.clone(),
+                prompt.input.read(cx).value().to_string(),
+            )
+        }) else {
             return;
         };
-        let root = prompt.root.clone();
-        let query = prompt.input.read(cx).value().to_string();
-        let dir = root.join(split_query(&query).0);
+        let remote_project =
+            self.remote_project_context()
+                .and_then(|(remote_id, remote_root, host)| {
+                    let (_, rpc, _) = self.remote_project_rpc(cx)?;
+                    Some((remote_id, remote_root, host, rpc))
+                });
+        let remote_directory = if let Some((_, remote_root, _, _)) = &remote_project {
+            match remote_query_dir(remote_root, split_query(&query).0) {
+                Some(directory) => Some(directory),
+                None => {
+                    if let Some(prompt) = self.overlays.file_prompt.as_mut() {
+                        prompt.entries.clear();
+                        prompt.selected = None;
+                        prompt.error = Some(SharedString::from(
+                            "Path is outside the remote project root",
+                        ));
+                        cx.notify();
+                    }
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         self.documents.file_prompt_request += 1;
         let request = self.documents.file_prompt_request;
+        let initial_dir = match (&remote_project, &remote_directory) {
+            (Some((remote_id, _, _, _)), Some(remote_directory)) => {
+                file_service::mirror_path(remote_id, remote_directory)
+                    .unwrap_or_else(|_| root.clone())
+            }
+            _ => root.join(split_query(&query).0),
+        };
         if let Some(prompt) = self.overlays.file_prompt.as_mut() {
-            prompt.dir = dir;
+            prompt.dir = initial_dir;
             prompt.selected = None;
             prompt.error = None;
         }
         cx.spawn(async move |workspace, cx| {
-            let entries = cx
+            let (entries, dir, error) = cx
                 .background_executor()
-                .spawn(async move { matching_entries(&root, &query) })
+                .spawn(async move {
+                    if let (Some((remote_id, _, _, rpc)), Some(remote_directory)) =
+                        (remote_project, remote_directory)
+                    {
+                        match rpc.list_dir_with_hidden(&remote_directory, false) {
+                            Ok(listing) => {
+                                let (_, filter) = split_query(&query);
+                                let mut entries: Vec<(u8, FileEntry)> = listing
+                                    .entries
+                                    .into_iter()
+                                    .filter_map(|entry| {
+                                        let rank = rank(&entry.name, filter)?;
+                                        let remote_path = remote_join(&listing.path, &entry.name);
+                                        let path =
+                                            file_service::mirror_path(&remote_id, &remote_path)
+                                                .ok()?;
+                                        Some((
+                                            rank,
+                                            FileEntry {
+                                                path,
+                                                name: entry.name,
+                                                is_dir: entry.is_dir,
+                                            },
+                                        ))
+                                    })
+                                    .collect();
+                                entries.sort_by_key(|(rank, entry)| (*rank, !entry.is_dir));
+                                let dir = file_service::mirror_path(&remote_id, &listing.path)
+                                    .unwrap_or_default();
+                                (
+                                    entries.into_iter().map(|(_, entry)| entry).collect(),
+                                    dir,
+                                    None,
+                                )
+                            }
+                            Err(error) => (
+                                Vec::new(),
+                                file_service::mirror_path(&remote_id, &remote_directory)
+                                    .unwrap_or_default(),
+                                Some(format!("Could not read {remote_directory}: {error}")),
+                            ),
+                        }
+                    } else {
+                        let entries = matching_entries(&root, &query);
+                        let dir = root.join(split_query(&query).0);
+                        (entries, dir, None)
+                    }
+                })
                 .await;
             workspace
                 .update(cx, |workspace, cx| {
@@ -148,8 +219,9 @@ impl Workspace {
                         return;
                     };
                     prompt.entries = entries;
+                    prompt.dir = dir;
                     prompt.selected = None;
-                    prompt.error = None;
+                    prompt.error = error.map(SharedString::from);
                     cx.notify();
                 })
                 .ok();
@@ -185,7 +257,28 @@ impl Workspace {
         let Some(prompt) = self.overlays.file_prompt.as_ref() else {
             return;
         };
-        let text = descend_text(&prompt.root, path);
+        let text = if let Some((remote_id, remote_root, _)) = self.remote_project_context() {
+            file_service::unmirror_path(&remote_id, path)
+                .map(|remote| {
+                    let root = remote_root.trim_end_matches('/');
+                    let relative = if remote == remote_root {
+                        ""
+                    } else {
+                        remote
+                            .strip_prefix(root)
+                            .unwrap_or(&remote)
+                            .trim_start_matches('/')
+                    };
+                    if relative.is_empty() {
+                        "./".to_owned()
+                    } else {
+                        format!("{relative}/")
+                    }
+                })
+                .unwrap_or_else(|_| descend_text(&prompt.root, path))
+        } else {
+            descend_text(&prompt.root, path)
+        };
         let input = prompt.input.clone();
         input.update(cx, |input, cx| input.set_value(text, window, cx));
         self.refresh_file_prompt(cx);
@@ -218,6 +311,21 @@ impl Workspace {
         let value = value.trim();
         if value.is_empty() {
             return;
+        }
+        if let Some((remote_id, remote_root, _)) = self.remote_project_context() {
+            let Some(remote_path) = remote_value_path(&remote_root, value) else {
+                if let Some(prompt) = self.overlays.file_prompt.as_mut() {
+                    prompt.error = Some(SharedString::from(
+                        "Path is outside the remote project root",
+                    ));
+                    cx.notify();
+                }
+                return;
+            };
+            if let Ok(mirror) = file_service::mirror_path(&remote_id, &remote_path) {
+                self.open_file_prompt_entry(mirror, value.ends_with('/'), window, cx);
+                return;
+            }
         }
         let path = resolve(&root, value);
         // A directory is a step deeper, unless the list already shows what is inside it.
@@ -492,9 +600,6 @@ pub(super) fn file_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// How many bytes of a file are read to tell text from binary.
-const SNIFF_BYTES: usize = 4096;
-
 /// What went wrong when a file was read as text.
 pub(super) enum ReadFailure {
     /// The file could not be read.
@@ -515,65 +620,6 @@ pub(super) fn read_text(path: &Path) -> Result<String, ReadFailure> {
     }
 }
 
-/// Whether the file holds bytes an editor cannot show.
-///
-/// The first bytes of the file decide it: a file that starts as text is text.
-pub(super) fn is_binary(path: &Path) -> bool {
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return false;
-    };
-    let mut bytes = [0u8; SNIFF_BYTES];
-    let Ok(read) = file.read(&mut bytes) else {
-        return false;
-    };
-    is_binary_bytes(&bytes[..read])
-}
-
-/// Whether the bytes hold text.
-fn is_binary_bytes(bytes: &[u8]) -> bool {
-    if bytes.contains(&0) {
-        return true;
-    }
-    match std::str::from_utf8(bytes) {
-        Ok(_) => false,
-        // The read may have cut a character in half at the end: that is not a
-        // binary marker, the file may still be text.
-        Err(error) => error.error_len().is_some(),
-    }
-}
-
-/// The entries in `dir`: directories first, then files, each in name order.
-///
-/// A dot file stays out unless `include_hidden` says otherwise: the window does not offer
-/// the project's hidden files. The field and the tree still take their paths.
-///
-/// A directory that cannot be read says so: the caller decides what an unreadable
-/// directory means.
-pub(super) fn read_directory(dir: &Path, include_hidden: bool) -> std::io::Result<Vec<FileEntry>> {
-    let read = std::fs::read_dir(dir)?;
-    let mut entries: Vec<FileEntry> = read
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !include_hidden && name.starts_with('.') {
-                return None;
-            }
-            let path = entry.path();
-            // The directory's own answer says whether the entry is a directory,
-            // and costs nothing to ask: the listing does not stat every entry
-            // it shows.
-            let is_dir = is_directory(&entry, &path);
-            Some(FileEntry { path, name, is_dir })
-        })
-        .collect();
-    entries.sort_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
-    Ok(entries)
-}
-
 /// The directory the tree is over: the focused space's, or the project's when the first
 /// is gone.
 ///
@@ -583,18 +629,6 @@ pub(super) fn resolve_root(candidate: PathBuf, fallback: PathBuf) -> PathBuf {
         candidate
     } else {
         fallback
-    }
-}
-
-/// Whether the entry is a directory.
-///
-/// A link is followed, as it was before: a link to a directory is a directory
-/// the tree steps into.
-fn is_directory(entry: &std::fs::DirEntry, path: &Path) -> bool {
-    match entry.file_type() {
-        Ok(kind) if kind.is_symlink() => std::fs::metadata(path).is_ok_and(|meta| meta.is_dir()),
-        Ok(kind) => kind.is_dir(),
-        Err(_) => false,
     }
 }
 
@@ -612,6 +646,41 @@ fn matching_entries(root: &Path, query: &str) -> Vec<FileEntry> {
     // The best match first; the directories stay ahead of the files within a rank.
     entries.sort_by_key(|(rank, _)| *rank);
     entries.into_iter().map(|(_, entry)| entry).collect()
+}
+
+/// The remote directory a prompt query names, relative to the project root.
+fn remote_query_dir(remote_root: &str, directory: &str) -> Option<String> {
+    let root = remote_root.trim_end_matches('/');
+    if directory.is_empty() {
+        return Some(remote_root.to_owned());
+    }
+    if directory == "/" {
+        return Some(remote_root.to_owned());
+    }
+    if directory.starts_with('/') {
+        let trimmed = directory.trim_end_matches('/');
+        if trimmed == root || trimmed.starts_with(&format!("{root}/")) {
+            Some(trimmed.to_owned())
+        } else {
+            None
+        }
+    } else {
+        Some(remote_join(remote_root, directory.trim_end_matches('/')))
+    }
+}
+
+/// The remote path a value typed in the prompt names, restricted to the project root.
+fn remote_value_path(remote_root: &str, value: &str) -> Option<String> {
+    let root = remote_root.trim_end_matches('/');
+    let value = value.trim_start_matches("./");
+    if value.starts_with('/') {
+        let trimmed = value.trim_end_matches('/');
+        (trimmed == root || trimmed.starts_with(&format!("{root}/"))).then(|| trimmed.to_owned())
+    } else if value.is_empty() {
+        Some(remote_root.to_owned())
+    } else {
+        Some(remote_join(remote_root, value.trim_end_matches('/')))
+    }
 }
 
 /// The directory a query names and the name it looks for inside it.

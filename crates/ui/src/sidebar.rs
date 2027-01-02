@@ -23,9 +23,11 @@ use crate::drag::{DragHoverAction, DropSlot};
 use crate::theme;
 
 pub(crate) use chrome::{PROJECT_FONT, PROJECT_FONT_SEMIBOLD, logo_size_for_inset, moving_header};
+#[cfg(test)]
+pub(crate) use files::FileChange;
 pub(crate) use files::{
-    FileChange, FileTreeAction, FileTreeDrop, FileTreeFilterClose, FileTreeFilterToggle,
-    FileTreeFold, FileTreeHover, FileTreeMenu, FileTreeProps, FileTreeRow, FileTreeRowMenu,
+    FileTreeAction, FileTreeDrop, FileTreeFilterClose, FileTreeFilterToggle, FileTreeFold,
+    FileTreeHover, FileTreeMenu, FileTreeProps, FileTreeRow, FileTreeRowMenu,
 };
 pub(crate) use plugins::{
     PluginCommand, PluginSection, SidebarPane, SidebarPaneAdd, SidebarPaneClose,

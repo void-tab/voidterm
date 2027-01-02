@@ -252,6 +252,7 @@ pub(super) fn open_launch_window(
     cx: &mut App,
     startup: Option<Rc<RefCell<startup::Startup>>>,
 ) {
+    let mut remote_project = None;
     let (project_root, work_dir, layout) = match launch {
         Launch::Project(root) => (Some(root.clone()), root.clone(), None),
         Launch::Terminal(root) => (None, root.clone(), None),
@@ -259,6 +260,18 @@ pub(super) fn open_launch_window(
             (Some(path.clone()), path.clone(), Some(layout.clone()))
         }
         Launch::TerminalLayout { path, layout } => (None, path.clone(), Some(layout.clone())),
+        Launch::RemoteProject { remote, root } => {
+            remote_project = Some((remote.clone(), root.clone()));
+            (None, crate::settings::data_dir(), None)
+        }
+        Launch::RemoteProjectLayout {
+            remote,
+            root,
+            layout,
+        } => {
+            remote_project = Some((remote.clone(), root.clone()));
+            (None, crate::settings::data_dir(), Some(layout.clone()))
+        }
     };
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(saved_window_bounds())),
@@ -271,9 +284,21 @@ pub(super) fn open_launch_window(
     };
     cx.open_window(options, move |window, cx| {
         let workspace = cx.new(|cx| Workspace::new(project_root.as_deref(), &work_dir, window, cx));
-        workspace.update(cx, |workspace, cx| {
-            workspace.apply_launch_layout(layout.as_deref(), window, cx);
-        });
+        if let Some((remote, root)) = remote_project {
+            workspace.update(cx, |workspace, cx| {
+                workspace.open_remote_project_with_layout(
+                    &remote,
+                    &root,
+                    layout.as_deref(),
+                    window,
+                    cx,
+                );
+            });
+        } else {
+            workspace.update(cx, |workspace, cx| {
+                workspace.apply_launch_layout(layout.as_deref(), window, cx);
+            });
+        }
         if let Some(startup) = startup {
             // A next-frame callback runs before the frame it belongs to is drawn, so the
             // mark waits for the callback after that one: by then the first frame is on

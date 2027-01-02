@@ -149,7 +149,7 @@ impl TerminalView {
                     return title;
                 }
             }
-            return remote.alias.clone();
+            return remote.name.clone();
         }
         self.process_name.as_ref().to_owned()
     }
@@ -190,7 +190,12 @@ impl TerminalView {
 
     /// The `~/.ssh/config` alias this pane runs on.
     pub fn remote_host(&self) -> Option<&str> {
-        self.remote.as_ref().map(|remote| remote.alias.as_str())
+        self.remote.as_ref().map(Remote::alias)
+    }
+
+    /// Whether the session has closed, for overlays waiting on one connection.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.session.closed()
     }
 
     /// Name this terminal, or pass `None` to fall back to the process name.

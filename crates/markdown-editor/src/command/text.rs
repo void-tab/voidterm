@@ -303,25 +303,50 @@ impl BlockEditorModel {
         self.heading_to_paragraph(block, "heading_backspace")
     }
 
-    /// Step out of a non-empty code block instead of merging text into it.
+    /// Step out of a non-empty code block instead of merging text into it. An
+    /// empty paragraph on the other side is a removable newline: Backspace or
+    /// Delete takes the paragraph away and keeps the caret on the code block.
     fn delete_code_edge(
         &mut self,
         range: ResolvedSelection,
         forward: bool,
     ) -> Result<(), CommandError> {
+        let code = range.start.block;
         let leaves = self.doc.walk_leaves();
-        let ix = leaves.iter().position(|id| *id == range.start.block);
-        let target = ix.and_then(|ix| {
-            if forward {
-                leaves.get(ix + 1).map(|id| (*id, 0))
+        let ix = leaves.iter().position(|id| *id == code);
+        if let Some(ix) = ix {
+            let neighbour = if forward {
+                leaves.get(ix + 1).copied()
             } else {
-                ix.checked_sub(1)
-                    .and_then(|i| leaves.get(i))
-                    .map(|id| (*id, self.doc.leaf_len(*id).unwrap_or(0)))
+                ix.checked_sub(1).and_then(|i| leaves.get(i)).copied()
+            };
+            if let Some(neighbour) = neighbour {
+                let remove = super::text_helpers::is_empty_paragraph(&self.doc, neighbour)
+                    && self.doc.parent(neighbour) == self.doc.parent(code);
+                if remove {
+                    let offset = if forward {
+                        self.doc.leaf_len(code).unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    let origin = if forward {
+                        EditOrigin::DeleteForward
+                    } else {
+                        EditOrigin::Backspace
+                    };
+                    self.transact(origin, |tx| {
+                        tx.remove_block(neighbour)?;
+                        Ok(caret(BlockPosition::new(code, offset)))
+                    })?;
+                    return Ok(());
+                }
+                let offset = if forward {
+                    0
+                } else {
+                    self.doc.leaf_len(neighbour).unwrap_or(0)
+                };
+                self.set_selection(BlockSelection::caret(BlockPosition::new(neighbour, offset)))?;
             }
-        });
-        if let Some((block, offset)) = target {
-            self.set_selection(BlockSelection::caret(BlockPosition::new(block, offset)))?;
         }
         Ok(())
     }

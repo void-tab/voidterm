@@ -1,8 +1,10 @@
 //! The code tab: opening a file, and the editor over it.
 
 use super::*;
+use crate::file_service;
 
 use super::files::{ReadFailure, file_name, read_text};
+use super::spaces::same_path;
 use crate::code_view::{CodeView, CodeViewEvent};
 use crate::markdown_view::{MarkdownView, MarkdownViewEvent, is_markdown_file};
 
@@ -88,17 +90,33 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A mirror path that is not open yet is fetched through the remote project's
+        // agent; notes synced at open and tree files are already registered.
+        if let Some((remote_id, remote_root, host)) = self.remote_project_context()
+            && let Ok(mirror_root) = file_service::mirror_path(&remote_id, &remote_root)
+            && path.starts_with(&mirror_root)
+            && !self.file_service.is_remote(&path)
+            && let Ok(remote_path) = file_service::unmirror_path(&remote_id, &path)
+        {
+            self.open_remote_file(&host, &remote_path, line, column, window, cx);
+            return;
+        }
         // A file opened from the terminal, prompt, or a printed path reveals itself in
         // the tree, so its place in the project is one glance away.
         self.reveal_in_tree(&path, cx);
+        let Some(space) = self.spaces.active else {
+            return;
+        };
+        // A file already open in this space resolves to its tab instead of opening a
+        // second copy of the same file.
+        if self.focus_open_file(space, &path, line, column, window, cx) {
+            return;
+        }
         // Pictures and videos are binary, and opening them as text would only say so.
         if crate::media::is_media_file(&path) {
             self.open_media_file(path, window, cx);
             return;
         }
-        let Some(space) = self.spaces.active else {
-            return;
-        };
         self.load_code_file(
             CodeTarget {
                 space,
@@ -110,6 +128,55 @@ impl Workspace {
             window,
             cx,
         );
+    }
+
+    /// The tab in `space` already showing `path`, and the pane that shows it.
+    fn open_file_pane(&self, space: usize, path: &Path, cx: &App) -> Option<(usize, Pane)> {
+        let entry = self.spaces.set.read(cx).get(space)?;
+        entry.tabs.iter().enumerate().find_map(|(index, tab)| {
+            tab.panes()
+                .into_iter()
+                .find(|pane| match pane {
+                    Pane::Code(view) => view
+                        .read(cx)
+                        .path
+                        .as_deref()
+                        .is_some_and(|open| same_path(open, path)),
+                    Pane::Markdown(view) => same_path(&view.read(cx).path, path),
+                    Pane::Media(view) => same_path(&view.read(cx).path, path),
+                    _ => false,
+                })
+                .map(|pane| (index, pane))
+        })
+    }
+
+    /// Show the tab already holding `path` in `space`, if there is one.
+    fn focus_open_file(
+        &mut self,
+        space: usize,
+        path: &Path,
+        line: Option<u32>,
+        column: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((index, pane)) = self.open_file_pane(space, path, cx) else {
+            return false;
+        };
+        self.select_tab(index, window, cx);
+        self.focus_pane(Some(&pane), window, cx);
+        if let Pane::Code(view) = pane
+            && let Some(line) = line
+        {
+            view.update(cx, |view, cx| {
+                view.reveal(line, column, window, cx);
+            });
+        }
+        self.overlays.file_prompt = None;
+        self.overlays.menu = None;
+        self.overlays.error = None;
+        cx.notify();
+        true
     }
 
     /// Load the file into a code tab of `space`.
@@ -233,7 +300,8 @@ impl Workspace {
         // source is one command away. Any other file opens in the code editor.
         let pane = if is_markdown_file(&path) {
             let subnote = self.subnote_at_path(&path, cx);
-            let view = cx.new(|cx| MarkdownView::new(path, text, window, cx));
+            let service = Arc::clone(&self.file_service);
+            let view = cx.new(|cx| MarkdownView::new_with_service(path, text, service, window, cx));
             if let Some(note) = subnote {
                 let name = SharedString::from(note.name);
                 view.update(cx, |view, cx| view.mark_note(name, cx));
@@ -269,12 +337,17 @@ impl Workspace {
         let subscription = cx.subscribe_in(
             &view,
             window,
-            |workspace, _, event: &MarkdownViewEvent, _, cx| {
-                if matches!(
-                    event,
-                    MarkdownViewEvent::Edited | MarkdownViewEvent::DiskState
-                ) {
+            |workspace, view, event: &MarkdownViewEvent, _, cx| match event {
+                MarkdownViewEvent::Edited | MarkdownViewEvent::DiskState => {
                     workspace.code_edited(cx);
+                }
+                MarkdownViewEvent::Conflict => {
+                    workspace.overlays.markdown_conflict = Some(view.clone());
+                    cx.notify();
+                }
+                MarkdownViewEvent::RawConflict(raw) => {
+                    workspace.overlays.code_conflict = Some(raw.clone());
+                    cx.notify();
                 }
             },
         );
@@ -369,12 +442,14 @@ impl Workspace {
         };
         match project.create_subnote(&master.slug, "New note") {
             Ok(note) => {
+                let note_path = note.path.clone();
                 self.spaces.set.update(cx, |spaces, _| {
                     if let Some(entry) = spaces.get_mut(space) {
                         entry.subnotes.push(note.clone());
                         entry.subnotes.sort_by_key(|note| note.name.to_lowercase());
                     }
                 });
+                self.remote_note_created(&note_path, cx);
                 self.open_subnote(space, &note.slug, window, cx);
             }
             Err(problem) => {
@@ -437,7 +512,9 @@ impl Workspace {
         }
         let text = std::fs::read_to_string(&note.path).unwrap_or_default();
         self.remember_focused_pane(window, cx);
-        let view = cx.new(|cx| MarkdownView::new(note.path.clone(), text, window, cx));
+        let service = Arc::clone(&self.file_service);
+        let view = cx
+            .new(|cx| MarkdownView::new_with_service(note.path.clone(), text, service, window, cx));
         let name = SharedString::from(note.name.clone());
         view.update(cx, |view, cx| view.mark_note(name, cx));
         self.wire_markdown_view(space, view.clone(), window, cx);
@@ -468,6 +545,7 @@ impl Workspace {
     ) {
         // The tab the file opens beside keeps the pane that held its keyboard.
         self.remember_focused_pane(window, cx);
+        self.tabs.selected.clear();
         let Some(entry) = self.space(space, cx) else {
             return;
         };
@@ -573,7 +651,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<CodeView> {
-        let view = cx.new(|cx| CodeView::new(path, text, window, cx));
+        let service = Arc::clone(&self.file_service);
+        let view = cx.new(|cx| CodeView::new_with_service(path, text, service, window, cx));
         self.wire_code_view(view.clone(), window, cx);
         view
     }
@@ -808,8 +887,12 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Check every open code buffer for a disk change underneath it.
+    /// Check every open file buffer for an external change.
+    ///
+    /// A clean buffer reloads from disk; a buffer with pending edits records the
+    /// conflict so saving can warn instead of overwriting the other version.
     pub(in crate::workspace) fn sync_code_disk_conflicts(&mut self, cx: &mut Context<Self>) {
+        let window = cx.active_window().or_else(|| cx.windows().first().copied());
         let panes: Vec<Pane> = self
             .spaces
             .set
@@ -821,12 +904,30 @@ impl Workspace {
         let mut changed = false;
         for pane in panes {
             match pane {
-                Pane::Code(view) => view.update(cx, |view, cx| {
-                    changed |= view.check_disk_conflict(cx);
-                }),
-                Pane::Markdown(view) => view.update(cx, |view, cx| {
-                    changed |= view.sync_from_disk(cx);
-                }),
+                Pane::Code(view) => {
+                    if let Some(handle) = window {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            view.update(cx, |view, cx| {
+                                view.reload_if_changed(window, cx);
+                            });
+                        });
+                    } else {
+                        changed |= view.update(cx, |view, cx| view.check_disk_conflict(cx));
+                    }
+                }
+                Pane::Markdown(view) => {
+                    let raw = view.update(cx, |view, cx| {
+                        changed |= view.sync_from_disk(cx);
+                        view.raw_view()
+                    });
+                    if let (Some(raw), Some(handle)) = (raw, window) {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            raw.update(cx, |raw, cx| {
+                                raw.reload_if_changed(window, cx);
+                            });
+                        });
+                    }
+                }
                 _ => {}
             }
         }
@@ -835,31 +936,37 @@ impl Workspace {
         }
     }
 
-    /// Reload the files of the code panes in the active tab.
+    /// Reload the files of the active tab when the tab is shown.
     ///
-    /// A file that changed on disk is picked up when its tab is shown: the
-    /// editor holds what was last written, and a file nobody touched is read
-    /// again.
+    /// A file that changed on disk is picked up when its tab is shown as well:
+    /// the watcher handles changes while the window is open, and showing the tab
+    /// catches anything it missed.
     pub(super) fn sync_code_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(space) = self.spaces.active else {
             return;
         };
         let active = self.active_tab_of(space, cx);
-        let views: Vec<Entity<CodeView>> = self
+        let panes: Vec<Pane> = self
             .space(space, cx)
             .and_then(|entry| entry.tabs.get(active))
-            .map(|tab| {
-                tab.panes()
-                    .into_iter()
-                    .filter_map(|pane| match pane {
-                        Pane::Code(view) => Some(view),
-                        _ => None,
-                    })
-                    .collect()
-            })
+            .map(|tab| tab.panes())
             .unwrap_or_default();
-        for view in views {
-            view.update(cx, |view, cx| view.reload_if_changed(window, cx));
+        for pane in panes {
+            match pane {
+                Pane::Code(view) => {
+                    view.update(cx, |view, cx| view.reload_if_changed(window, cx));
+                }
+                Pane::Markdown(view) => {
+                    let raw = view.update(cx, |view, cx| {
+                        view.sync_from_disk(cx);
+                        view.raw_view()
+                    });
+                    if let Some(raw) = raw {
+                        raw.update(cx, |raw, cx| raw.reload_if_changed(window, cx));
+                    }
+                }
+                _ => {}
+            }
         }
     }
 }

@@ -818,7 +818,7 @@ fn tab_item(
                     .bg(color(status.tint())),
             )
         })
-        .when(active && closable, |this| {
+        .when((active || selected) && closable, |this| {
             let close_id = ElementId::from(("tab-close", index));
             let (hover, close_handler) = crate::primitives::hover_progress(&close_id, window, cx);
             this.child(tab_close_button(
